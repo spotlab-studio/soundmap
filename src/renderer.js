@@ -177,6 +177,7 @@ function handleActionClick(event) {
     case 'generate-el': genEL(Number(target.dataset.layerIndex)); break;
     case 'download-el': dlAudio(Number(target.dataset.layerIndex)); break;
     case 'search-sfx': searchSFX(Number(target.dataset.layerIndex)); break;
+    case 'export-sfx-file': exportSfxFile(target.dataset.filePath); break;
     case 'play-audio': playAudio(target.dataset.url, target.dataset.playId); break;
     default: break;
   }
@@ -846,11 +847,13 @@ function buildSFXView(i, layer, sc) {
       const item = createNode('div', { className: 'sfx-item' });
       const name = createNode('div', { className: 'sfx-name', text: r.filename || '' });
       name.title = r.path || '';
+      const exportBtn = actionButton('button', 'btn-circ sfx-export', 'export-sfx-file', { filePath: r.path || '' }, '↓', { title: 'Save file…', style: { color: '#cc88ff' } });
       item.append(
         playButton(`sfx-${i}-${ri}`, r.url || ''),
         name,
         createNode('div', { className: 'sfx-dur', text: r.duration ? `${r.duration.toFixed(1)}s` : '' }),
         createNode('span', { className: 'sfx-badge', text: 'LOCAL' }),
+        exportBtn,
       );
       list.appendChild(item);
     });
@@ -989,6 +992,11 @@ async function searchSFX(i) {
     ? { status: 'ready',  results: res.results || [] }
     : { status: 'error',  reason:  res.reason  || 'unknown' };
   refreshLayer(i);
+}
+
+async function exportSfxFile(filePath) {
+  if (!filePath) return;
+  await window.soundmap.exportSfxFile(filePath);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

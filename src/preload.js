@@ -27,8 +27,9 @@ contextBridge.exposeInMainWorld('soundmap', {
   generateSound:   (payload) => ipcRenderer.invoke('elevenlabs:generate', payload),
 
   // SFXScout
-  sfxAvailable: ()         => ipcRenderer.invoke('sfxscout:available'),
-  sfxSearch:    (query)    => ipcRenderer.invoke('sfxscout:search', query),
+  sfxAvailable:  ()         => ipcRenderer.invoke('sfxscout:available'),
+  sfxSearch:     (query)    => ipcRenderer.invoke('sfxscout:search', query),
+  exportSfxFile: (filePath) => ipcRenderer.invoke('export:sfx-file', filePath),
 
   // Script import (v0.3.0)
   scriptOpenDialog:    ()        => ipcRenderer.invoke('script:open-dialog'),

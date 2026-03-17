@@ -281,6 +281,22 @@ ipcMain.handle('export:audio', async (_, files) => {
   return { ok: true, dir, written };
 });
 
+// ── IPC: Export SFX File ──────────────────────────────────────────────────────
+ipcMain.handle('export:sfx-file', async (_, filePath) => {
+  const safePath = asTrimmedString(filePath, 2000);
+  if (!safePath) return { ok: false, reason: 'missing_path' };
+  if (!fs.existsSync(safePath)) return { ok: false, reason: 'file_not_found' };
+  const basename = path.basename(safePath);
+  const { filePath: dest } = await dialog.showSaveDialog({
+    title: 'Save SFX File',
+    defaultPath: path.join(os.homedir(), 'Desktop', basename),
+  });
+  if (!dest) return { ok: false };
+  fs.copyFileSync(safePath, dest);
+  shell.openPath(path.dirname(dest));
+  return { ok: true, dest };
+});
+
 // ── IPC: Providers ────────────────────────────────────────────────────────────
 ipcMain.handle('anthropic:analyze', async (event, payload) => {
   const keys = loadKeys();
