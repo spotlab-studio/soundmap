@@ -1,0 +1,25 @@
+ Install
+
+  1. Replace /Applications/SFXScout.app with the new version.
+  2. Replace /Applications/SoundMap.app with the new version.
+
+  First-time SFXScout setup
+
+  1. Open SFXScout.app.
+  2. Add your SFX library folders.
+  3. Wait for indexing to finish.
+  4. Quit SFXScout if you want.
+
+  Use with SoundMap
+
+  1. Open SoundMap.app.
+  2. SoundMap will use SFXScout’s indexed library automatically.
+  3. SFXScout does not need to remain open after indexing.
+
+  Notes
+
+  - If no SFX results appear in SoundMap, open SFXScout again and confirm the
+    library has indexed.
+  - SoundMap searches the local library on that specific machine, so results
+    depend on what that user indexed in SFXScout.
+  - Both updated apps are required. SoundMap alone is not enough.

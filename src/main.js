@@ -1,0 +1,840 @@
+const { app, BrowserWindow, ipcMain, safeStorage, shell, dialog } = require('electron');
+const { execFile } = require('child_process');
+const path = require('path');
+const fs   = require('fs');
+const os   = require('os');
+const util = require('util');
+const execFileAsync = util.promisify(execFile);
+
+// ── New v0.3.0 deps ───────────────────────────────────────────────────────────
+let pdfParse;
+// Lazy-loaded to avoid startup cost; loaded on first use
+async function getStore() {
+  if (!getStore._inst) {
+    const { default: Store } = await import('electron-store');
+    getStore._inst = new Store({ name: 'soundmap-prefs' });
+  }
+  return getStore._inst;
+}
+async function getPdfParse() {
+  if (!pdfParse) pdfParse = require('pdf-parse');
+  return pdfParse;
+}
+
+// ── SFXScout CLI integration ──────────────────────────────────────────────────
+let sfxCLIPath = null;
+
+function getSFXScoutCLICandidates() {
+  return [
+    process.env.SFXSCOUT_CLI_PATH,
+    '/Applications/SFXScout.app/Contents/MacOS/sfxscout-cli',
+    path.join(os.homedir(), 'developer/sfxscout/SFXScout/.build/debug/sfxscout'),
+    path.join(os.homedir(), 'developer/sfxscout/SFXScout/.build/release/sfxscout'),
+    '/opt/homebrew/bin/sfxscout',
+    '/usr/local/bin/sfxscout',
+  ].filter(Boolean);
+}
+
+function findSFXScoutCLI() {
+  if (sfxCLIPath && fs.existsSync(sfxCLIPath)) return sfxCLIPath;
+  for (const candidate of getSFXScoutCLICandidates()) {
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      sfxCLIPath = candidate;
+      return candidate;
+    } catch (_) {}
+  }
+  return null;
+}
+
+async function callSFXScoutCLI(args) {
+  const cliPath = findSFXScoutCLI();
+  if (!cliPath) return { ok: false, available: false, reason: 'no_cli', results: [] };
+
+  try {
+    const { stdout } = await execFileAsync(cliPath, args, {
+      timeout: 4000,
+      maxBuffer: 1024 * 1024,
+    });
+    const payload = JSON.parse(String(stdout || '').trim() || '{}');
+    return { cliPath, ...payload };
+  } catch (e) {
+    return {
+      ok: false,
+      available: false,
+      reason: e.killed ? 'timeout' : (e.message || 'cli_error'),
+      results: [],
+      cliPath,
+    };
+  }
+}
+
+// ── Key storage (encrypted via macOS Keychain) ────────────────────────────────
+const keysPath = path.join(app.getPath('userData'), 'keys.enc');
+const EMPTY_KEYS = { claude: '', el: '' };
+const ALLOWED_EXTERNAL_ORIGINS = new Set([
+  'https://console.anthropic.com',
+  'https://elevenlabs.io',
+]);
+const SESSION_ID_RE = /^[A-Za-z0-9_-]+$/;
+const FILENAME_UNSAFE_RE = /[<>:"/\\|?*\u0000-\u001F]/g;
+
+function saveKeys(keys) {
+  try {
+    const normalized = {
+      claude: String(keys?.claude || '').trim(),
+      el:     String(keys?.el || '').trim(),
+    };
+    if (safeStorage.isEncryptionAvailable()) {
+      const enc = safeStorage.encryptString(JSON.stringify(normalized));
+      fs.writeFileSync(keysPath, enc);
+    } else {
+      fs.writeFileSync(keysPath, JSON.stringify(normalized));
+    }
+  } catch (e) { console.error('saveKeys:', e); }
+}
+
+function loadKeys() {
+  try {
+    if (!fs.existsSync(keysPath)) return { ...EMPTY_KEYS };
+    const data = fs.readFileSync(keysPath);
+    if (safeStorage.isEncryptionAvailable()) {
+      return JSON.parse(safeStorage.decryptString(data));
+    } else {
+      return JSON.parse(data.toString());
+    }
+  } catch (e) { return { ...EMPTY_KEYS }; }
+}
+
+function keyStatus() {
+  const keys = loadKeys();
+  return {
+    claude: Boolean(keys.claude),
+    el:     Boolean(keys.el),
+  };
+}
+
+function isAllowedExternalUrl(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    return url.protocol === 'https:' && ALLOWED_EXTERNAL_ORIGINS.has(url.origin);
+  } catch (_) {
+    return false;
+  }
+}
+
+function normalizeSessionId(rawId) {
+  const id = String(rawId || '').trim();
+  return SESSION_ID_RE.test(id) ? id : null;
+}
+
+function asTrimmedString(value, maxLength = 10000) {
+  return String(value || '').trim().slice(0, maxLength);
+}
+
+function clampNumber(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function sanitizeFilename(value, fallback, ext = '') {
+  const base = asTrimmedString(value, 120)
+    .replace(FILENAME_UNSAFE_RE, '_')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return (base || fallback) + ext;
+}
+
+function normalizeExportAudioFiles(files) {
+  if (!Array.isArray(files)) return [];
+  return files
+    .map(file => {
+      const name = sanitizeFilename(file?.name, 'soundmap_audio');
+      const buffer = file?.buffer;
+      if (!name || !buffer) return null;
+      try {
+        return { name, buffer: Buffer.from(buffer) };
+      } catch (_) {
+        return null;
+      }
+    })
+    .filter(Boolean);
+}
+
+// ── Sessions directory ────────────────────────────────────────────────────────
+function sessionsDir() {
+  const d = path.join(app.getPath('userData'), 'sessions');
+  if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
+  return d;
+}
+
+// ── IPC: Keys ─────────────────────────────────────────────────────────────────
+ipcMain.handle('keys:status', () => keyStatus());
+ipcMain.handle('keys:save', (_, keys) => {
+  saveKeys(keys);
+  return keyStatus();
+});
+ipcMain.handle('open-external', async (_, url) => {
+  if (!isAllowedExternalUrl(url)) return { ok: false, reason: 'blocked_url' };
+  await shell.openExternal(url);
+  return { ok: true };
+});
+
+// ── IPC: Sessions ─────────────────────────────────────────────────────────────
+ipcMain.handle('sessions:list', () => {
+  const dir = sessionsDir();
+  return fs.readdirSync(dir)
+    .filter(f => f.endsWith('.json'))
+    .map(f => {
+      try {
+        const raw = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+        return { id: f.replace('.json', ''), name: raw.name, savedAt: raw.savedAt, sceneCount: (raw.scenes || []).length };
+      } catch { return null; }
+    })
+    .filter(Boolean)
+    .sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+});
+
+ipcMain.handle('sessions:save', (_, session) => {
+  const existingId = normalizeSessionId(session?.id);
+  const id = existingId || ('session_' + Date.now());
+  const data = {
+    ...session,
+    id,
+    name: asTrimmedString(session?.name, 200) || 'Untitled',
+    scenes: Array.isArray(session?.scenes) ? session.scenes : [],
+    savedAt: Date.now(),
+  };
+  fs.writeFileSync(path.join(sessionsDir(), id + '.json'), JSON.stringify(data, null, 2));
+  return id;
+});
+
+ipcMain.handle('sessions:load', (_, id) => {
+  const safeId = normalizeSessionId(id);
+  if (!safeId) return null;
+  const p = path.join(sessionsDir(), safeId + '.json');
+  if (!fs.existsSync(p)) return null;
+  return JSON.parse(fs.readFileSync(p, 'utf8'));
+});
+
+ipcMain.handle('sessions:delete', (_, id) => {
+  const safeId = normalizeSessionId(id);
+  if (!safeId) return false;
+  const p = path.join(sessionsDir(), safeId + '.json');
+  if (fs.existsSync(p)) fs.unlinkSync(p);
+  return true;
+});
+
+// ── IPC: Export PDF ───────────────────────────────────────────────────────────
+ipcMain.handle('export:pdf', async (event, { html, defaultName }) => {
+  const safeDefaultName = sanitizeFilename(defaultName, 'soundmap-brief', '.pdf');
+  const { filePath } = await dialog.showSaveDialog({
+    title: 'Export Sound Brief as PDF',
+    defaultPath: path.join(os.homedir(), 'Desktop', safeDefaultName),
+    filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+  });
+  if (!filePath) return { ok: false };
+
+  const tmpHtml = path.join(os.tmpdir(), `sm-brief-${Date.now()}.html`);
+  fs.writeFileSync(tmpHtml, String(html || ''), 'utf8');
+
+  const win = new BrowserWindow({
+    show: false,
+    webPreferences: { offscreen: true, contextIsolation: true },
+  });
+  await win.loadFile(tmpHtml);
+  // Small delay for any inline styles to apply
+  await new Promise(r => setTimeout(r, 300));
+  const pdfBuf = await win.webContents.printToPDF({
+    printBackground: true,
+    margins: { marginType: 'custom', top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 },
+    pageSize: 'Letter',
+  });
+  win.destroy();
+  try { fs.unlinkSync(tmpHtml); } catch (_) {}
+  fs.writeFileSync(filePath, pdfBuf);
+  shell.openPath(filePath);
+  return { ok: true, filePath };
+});
+
+// ── IPC: Export Audio Folder ──────────────────────────────────────────────────
+ipcMain.handle('export:audio', async (_, files) => {
+  const safeFiles = normalizeExportAudioFiles(files);
+  if (!safeFiles.length) return { ok: false, reason: 'no_files' };
+  const { filePaths } = await dialog.showOpenDialog({
+    title: 'Choose Folder for Audio Export',
+    properties: ['openDirectory', 'createDirectory'],
+    buttonLabel: 'Export Here',
+  });
+  if (!filePaths?.length) return { ok: false };
+  const dir = filePaths[0];
+  let written = 0;
+  for (const f of safeFiles) {
+    try {
+      fs.writeFileSync(path.join(dir, f.name), f.buffer);
+      written++;
+    } catch (e) { console.error('audio export write:', e); }
+  }
+  shell.openPath(dir);
+  return { ok: true, dir, written };
+});
+
+// ── IPC: Providers ────────────────────────────────────────────────────────────
+ipcMain.handle('anthropic:analyze', async (event, payload) => {
+  const keys = loadKeys();
+  if (!keys.claude) return { ok: false, reason: 'missing_key' };
+
+  const requestId = asTrimmedString(payload?.requestId, 120);
+  const userMsg = [
+    `Scene: ${asTrimmedString(payload?.scene, 4000)}`,
+    `Frame range: ${asTrimmedString(payload?.range, 120) || 'full scene'}`,
+    `FPS: ${asTrimmedString(payload?.fps, 20) || '24'}`,
+    asTrimmedString(payload?.durationNote, 200),
+    asTrimmedString(payload?.style, 1000) ? `Style constraints: ${asTrimmedString(payload?.style, 1000)}` : '',
+  ].filter(Boolean).join('\n');
+  const systemPrompt = asTrimmedString(payload?.systemPrompt, 12000);
+
+  if (!userMsg.includes('Scene: ') || !asTrimmedString(payload?.scene, 4000)) {
+    return { ok: false, reason: 'missing_scene' };
+  }
+
+  let streamText = '';
+
+  try {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': keys.claude,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-5',
+        max_tokens: 2400,
+        stream: true,
+        system: systemPrompt,
+        messages: [{ role: 'user', content: userMsg }],
+      }),
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        reason: `API error ${res.status}: ${(await res.text()).slice(0, 200)}`,
+      };
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const raw = line.slice(6).trim();
+        if (!raw || raw === '[DONE]') continue;
+        try {
+          const ev = JSON.parse(raw);
+          if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
+            streamText += ev.delta.text;
+            event.sender.send('anthropic:stream', { requestId, text: ev.delta.text });
+          }
+        } catch (_) {}
+      }
+    }
+
+    const clean = streamText.replace(/```json|```/g, '').trim();
+    const start = clean.indexOf('{');
+    const end = clean.lastIndexOf('}');
+    if (start === -1 || end === -1) {
+      return { ok: false, reason: 'Bad response: ' + clean.slice(0, 150) };
+    }
+
+    return { ok: true, result: JSON.parse(clean.slice(start, end + 1)) };
+  } catch (e) {
+    return { ok: false, reason: 'Failed: ' + e.message };
+  }
+});
+
+ipcMain.handle('elevenlabs:generate', async (_, payload) => {
+  const keys = loadKeys();
+  if (!keys.el) return { ok: false, reason: 'missing_key' };
+
+  const text = asTrimmedString(payload?.text, 1200);
+  const durationSeconds = clampNumber(payload?.durationSeconds, 0.5, 22, 5);
+  const promptInfluence = clampNumber(payload?.promptInfluence, 0, 1, 0.3);
+  if (!text) return { ok: false, reason: 'missing_text' };
+
+  try {
+    const res = await fetch('https://api.elevenlabs.io/v1/sound-generation', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'xi-api-key': keys.el,
+      },
+      body: JSON.stringify({
+        text,
+        duration_seconds: durationSeconds,
+        prompt_influence: promptInfluence,
+      }),
+    });
+
+    if (!res.ok) return { ok: false, reason: `API error ${res.status}` };
+    const arrayBuffer = await res.arrayBuffer();
+    return {
+      ok: true,
+      buffer: Buffer.from(arrayBuffer),
+      contentType: res.headers.get('content-type') || 'audio/mpeg',
+    };
+  } catch (e) {
+    return { ok: false, reason: e.message };
+  }
+});
+
+// ── IPC: SFXScout ─────────────────────────────────────────────────────────────
+ipcMain.handle('sfxscout:available', () => {
+  return callSFXScoutCLI(['available']);
+});
+
+ipcMain.handle('sfxscout:search', (_, rawQuery) => {
+  const query = asTrimmedString(rawQuery, 200);
+  if (!query) return { ok: false, reason: 'missing_query', results: [] };
+  return callSFXScoutCLI(['search', query]);
+});
+
+// ── IPC: Fountain Parser ──────────────────────────────────────────────────────
+ipcMain.handle('script:parse-fountain', (_, text) => {
+  try {
+    const { Fountain } = require('fountain-js/dist/fountain');
+
+    // Production drafts prefix scene headings with a number (e.g. "A2 INT./EXT. CABIN - DAY").
+    // fountain-js doesn't recognise these — strip the leading number and store it for later.
+    const sceneNumMap = {};
+    const PROD_HEADING = /^([A-Z]?\d+[A-Z]?)\s+((?:INT\.?\/EXT\.?|EXT\.?\/INT\.?|INT\.?|EXT\.?|I\/E|EST\.?)[\s\S]*)/i;
+    const normalised = asTrimmedString(text, 200000)
+      .split('\n')
+      .map(line => {
+        const m = line.match(PROD_HEADING);
+        if (m) {
+          sceneNumMap[m[2].trim().toUpperCase()] = m[1];
+          return m[2];          // return heading without the leading number
+        }
+        return line;
+      })
+      .join('\n');
+
+    const rawText  = normalised;
+    const output   = new Fountain().parse(rawText, true);
+    const scenes   = [];
+    let   sceneNum = 0;
+    let   currentScene = null;
+
+    for (const token of (output.tokens || [])) {
+      if (token.type === 'scene_heading') {
+        if (currentScene) scenes.push(currentScene);
+        sceneNum++;
+        const heading = (token.text || '').trim().toUpperCase();
+
+        // Parse INT/EXT, location, time of day
+        const headMatch = heading.match(/^(INT\.?\/EXT\.?|EXT\.?\/INT\.?|INT\.?|EXT\.?|I\/E)\s*[.\-\s]+\s*(.+?)(?:\s*[-–—]\s*(.+))?$/);
+        const intExt    = headMatch ? headMatch[1].replace(/\./g, '').split('/')[0] : '';
+        const location  = headMatch ? headMatch[2].trim() : heading;
+        const timeOfDay = headMatch && headMatch[3] ? headMatch[3].trim() : '';
+
+        // Use explicit scene number if present, otherwise check production map, then auto-number
+        const explicitNum = token.scene_number || sceneNumMap[heading] || String(sceneNum);
+
+        currentScene = {
+          id:          'scene_' + String(explicitNum).padStart(3, '0'),
+          sceneNumber: explicitNum,
+          heading,
+          intExt,
+          location,
+          timeOfDay,
+          actionText:  '',
+          pageRange:   '',
+          status:      'not_started',
+          soundscapeTags: [],
+          suggestedMood:  '',
+          dominantLayers: [],
+          brief:       null,
+          notes:       '',
+          createdAt:   null,
+          completedAt: null,
+          frameRange:  { start: null, end: null, fps: 23.976 },
+          // Legacy workspace fields
+          desc:      heading,
+          range:     '',
+          fps:       '23.976',
+          style:     '',
+          layerData: {},
+        };
+      } else if (currentScene && (token.type === 'action' || token.type === 'centered')) {
+        if (currentScene.actionText) currentScene.actionText += '\n';
+        currentScene.actionText += (token.text || '').trim();
+        currentScene.desc = currentScene.heading + '\n\n' + currentScene.actionText;
+      }
+    }
+    if (currentScene) scenes.push(currentScene);
+    return { ok: true, scenes, total: scenes.length };
+  } catch (e) {
+    return { ok: false, reason: e.message };
+  }
+});
+
+// ── IPC: Script Import ────────────────────────────────────────────────────────
+
+// Open a native file picker and return the raw text of a .fountain or .pdf file.
+// For Fountain: just returns the UTF-8 text.
+// For PDF: extracts text via pdf-parse, returns { text, pageCount, isScanned }.
+ipcMain.handle('script:open-dialog', async () => {
+  const { filePaths } = await dialog.showOpenDialog({
+    title: 'Import Script',
+    properties: ['openFile'],
+    filters: [
+      { name: 'Screenplay', extensions: ['fountain', 'pdf'] },
+      { name: 'Fountain', extensions: ['fountain'] },
+      { name: 'PDF', extensions: ['pdf'] },
+    ],
+  });
+  if (!filePaths?.length) return { ok: false };
+  const filePath = filePaths[0];
+  const ext = path.extname(filePath).toLowerCase();
+  const filename = path.basename(filePath);
+
+  if (ext === '.fountain') {
+    try {
+      const text = fs.readFileSync(filePath, 'utf8');
+      return { ok: true, format: 'fountain', filename, text };
+    } catch (e) {
+      return { ok: false, reason: e.message };
+    }
+  }
+
+  if (ext === '.pdf') {
+    try {
+      const pdfP = await getPdfParse();
+      const buf  = fs.readFileSync(filePath);
+      const data = await pdfP(buf, { max: 0 });
+      const text = data.text || '';
+      const isScanned = text.replace(/\s/g, '').length < 50;
+      return { ok: true, format: 'pdf', filename, text, pageCount: data.numpages, isScanned };
+    } catch (e) {
+      return { ok: false, reason: e.message };
+    }
+  }
+
+  return { ok: false, reason: 'unsupported_format' };
+});
+
+// Lightweight Claude call to parse PDF text into structured scene JSON.
+// The renderer handles building the full prompt; main.js does the API call.
+ipcMain.handle('script:parse-pdf-scenes', async (event, payload) => {
+  const keys = loadKeys();
+  if (!keys.claude) return { ok: false, reason: 'missing_key' };
+
+  const rawText = asTrimmedString(payload?.text, 50000);
+  const requestId = asTrimmedString(payload?.requestId, 120);
+  if (!rawText) return { ok: false, reason: 'missing_text' };
+
+  const systemPrompt = `You are a screenplay parser. Given raw text extracted from a PDF screenplay, identify all scene headings (sluglines) and their associated action blocks. Return ONLY a valid JSON array with no preamble:
+[
+  {
+    "sceneNumber": "1",
+    "heading": "EXT. HARBOUR - DAWN",
+    "intExt": "EXT",
+    "location": "HARBOUR",
+    "timeOfDay": "DAWN",
+    "actionText": "full action block text for this scene"
+  }
+]
+Auto-number scenes if no explicit numbers are present. Return ONLY valid JSON.`;
+
+  let streamText = '';
+  try {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': keys.claude,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-5',
+        max_tokens: 8000,
+        stream: true,
+        system: systemPrompt,
+        messages: [{ role: 'user', content: `Parse this screenplay into scenes:\n\n${rawText}` }],
+      }),
+    });
+
+    if (!res.ok) return { ok: false, reason: `API error ${res.status}` };
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const raw = line.slice(6).trim();
+        if (!raw || raw === '[DONE]') continue;
+        try {
+          const ev = JSON.parse(raw);
+          if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
+            streamText += ev.delta.text;
+            event.sender.send('script:parse-stream', { requestId, text: ev.delta.text });
+          }
+        } catch (_) {}
+      }
+    }
+
+    const clean = streamText.replace(/```json|```/g, '').trim();
+    const start = clean.indexOf('[');
+    const end   = clean.lastIndexOf(']');
+    if (start === -1 || end === -1) return { ok: false, reason: 'No JSON array in response' };
+    const scenes = JSON.parse(clean.slice(start, end + 1));
+    return { ok: true, scenes };
+  } catch (e) {
+    return { ok: false, reason: e.message };
+  }
+});
+
+// ── IPC: Project File (.soundmap) ─────────────────────────────────────────────
+
+const RECENT_PROJECTS_KEY = 'recentProjects';
+const MAX_RECENT = 5;
+
+async function addRecentProject(filePath, projectName) {
+  const store = await getStore();
+  const recent = store.get(RECENT_PROJECTS_KEY, []);
+  const filtered = recent.filter(r => r.filePath !== filePath);
+  filtered.unshift({ filePath, projectName, openedAt: Date.now() });
+  store.set(RECENT_PROJECTS_KEY, filtered.slice(0, MAX_RECENT));
+}
+
+ipcMain.handle('project:save-dialog', async (_, project) => {
+  const safeName = sanitizeFilename(project?.projectName, 'untitled', '.soundmap');
+  const { filePath } = await dialog.showSaveDialog({
+    title: 'Save SoundMap Project',
+    defaultPath: path.join(os.homedir(), 'Documents', safeName),
+    filters: [{ name: 'SoundMap Project', extensions: ['soundmap'] }],
+  });
+  if (!filePath) return { ok: false };
+  const data = { ...project, lastModified: new Date().toISOString() };
+  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+  await addRecentProject(filePath, project?.projectName || 'Untitled');
+  return { ok: true, filePath };
+});
+
+ipcMain.handle('project:save', async (_, { filePath, project }) => {
+  try {
+    const safeFilePath = String(filePath || '');
+    if (!safeFilePath || !safeFilePath.endsWith('.soundmap')) return { ok: false, reason: 'invalid_path' };
+    const data = { ...project, lastModified: new Date().toISOString() };
+    fs.writeFileSync(safeFilePath, JSON.stringify(data, null, 2), 'utf8');
+    await addRecentProject(safeFilePath, project?.projectName || 'Untitled');
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, reason: e.message };
+  }
+});
+
+ipcMain.handle('project:open-dialog', async () => {
+  const { filePaths } = await dialog.showOpenDialog({
+    title: 'Open SoundMap Project',
+    properties: ['openFile'],
+    filters: [{ name: 'SoundMap Project', extensions: ['soundmap'] }],
+  });
+  if (!filePaths?.length) return { ok: false };
+  try {
+    const filePath = filePaths[0];
+    const project  = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    await addRecentProject(filePath, project?.projectName || 'Untitled');
+    return { ok: true, filePath, project };
+  } catch (e) {
+    return { ok: false, reason: e.message };
+  }
+});
+
+ipcMain.handle('project:load', async (_, filePath) => {
+  try {
+    const safeFilePath = String(filePath || '');
+    if (!safeFilePath || !safeFilePath.endsWith('.soundmap')) return { ok: false, reason: 'invalid_path' };
+    if (!fs.existsSync(safeFilePath)) return { ok: false, reason: 'not_found' };
+    const project = JSON.parse(fs.readFileSync(safeFilePath, 'utf8'));
+    await addRecentProject(safeFilePath, project?.projectName || 'Untitled');
+    return { ok: true, filePath: safeFilePath, project };
+  } catch (e) {
+    return { ok: false, reason: e.message };
+  }
+});
+
+ipcMain.handle('project:list-recent', async () => {
+  const store  = await getStore();
+  const recent = store.get(RECENT_PROJECTS_KEY, []);
+  // Filter out files that no longer exist on disk
+  return recent.filter(r => {
+    try { return fs.existsSync(r.filePath); } catch (_) { return false; }
+  });
+});
+
+// ── IPC: Export CSV (spotting log) ────────────────────────────────────────────
+
+ipcMain.handle('export:csv', async (_, payload) => {
+  const projectName = asTrimmedString(payload?.projectName, 200) || 'soundmap';
+  const safeName    = sanitizeFilename(projectName, 'soundmap-spotting-log', '.csv');
+  const { filePath } = await dialog.showSaveDialog({
+    title: 'Export Spotting Log as CSV',
+    defaultPath: path.join(os.homedir(), 'Desktop', safeName),
+    filters: [{ name: 'CSV', extensions: ['csv'] }],
+  });
+  if (!filePath) return { ok: false };
+
+  const rows = Array.isArray(payload?.rows) ? payload.rows : [];
+  const header = ['Scene', 'Heading', 'INT/EXT', 'Location', 'Time of Day', 'Status', 'Tags', 'Frame In', 'Frame Out', 'TC In', 'TC Out', 'Notes'];
+  const escapeCSV = v => {
+    const s = String(v == null ? '' : v);
+    return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [
+    header.map(escapeCSV).join(','),
+    ...rows.map(r => header.map((_, i) => escapeCSV([
+      r.sceneNumber, r.heading, r.intExt, r.location, r.timeOfDay,
+      r.status, (r.soundscapeTags || []).join(' | '),
+      r.frameIn, r.frameOut, r.tcIn, r.tcOut, r.notes,
+    ][i])).join(',')),
+  ];
+  fs.writeFileSync(filePath, lines.join('\n'), 'utf8');
+  shell.openPath(path.dirname(filePath));
+  return { ok: true, filePath };
+});
+
+// ── IPC: Export per-scene TXT ─────────────────────────────────────────────────
+
+ipcMain.handle('export:scene-txt', async (_, payload) => {
+  const { filePaths } = await dialog.showOpenDialog({
+    title: 'Choose Folder for Scene TXT Export',
+    properties: ['openDirectory', 'createDirectory'],
+    buttonLabel: 'Export Here',
+  });
+  if (!filePaths?.length) return { ok: false };
+  const dir    = filePaths[0];
+  const scenes = Array.isArray(payload?.scenes) ? payload.scenes : [];
+  let written  = 0;
+  for (const sc of scenes) {
+    if (!sc.brief) continue;
+    const num  = String(sc.sceneNumber || '').padStart(3, '0');
+    const loc  = sanitizeFilename(sc.location || 'UNKNOWN', 'scene');
+    const tod  = sanitizeFilename(sc.timeOfDay || '', '');
+    const name = `scene_${num}_${loc}${tod ? '_' + tod : ''}.txt`;
+    const lines = [
+      `SCENE ${sc.sceneNumber} — ${sc.heading}`,
+      '='.repeat(60),
+      '',
+      sc.brief.scene_summary || '',
+      sc.brief.emotional_tone ? `Tone: ${sc.brief.emotional_tone}` : '',
+      '',
+      ...(sc.brief.layers || []).map(l => [
+        `[${l.category}] ${l.label}`,
+        `  ${l.description}`,
+        `  Timing: ${l.timing}`,
+        `  EL Prompt: ${l.elevenlabs_prompt}`,
+        `  SFX Query: ${l.sfxscout_query}`,
+        `  Priority: ${l.priority}`,
+        '',
+      ].join('\n')),
+      sc.brief.editorial_notes ? `EDITORIAL NOTES\n${sc.brief.editorial_notes}` : '',
+    ].filter(l => l !== '');
+    fs.writeFileSync(path.join(dir, name), lines.join('\n'), 'utf8');
+    written++;
+  }
+  shell.openPath(dir);
+  return { ok: true, dir, written };
+});
+
+// ── IPC: Scene Enrichment ─────────────────────────────────────────────────────
+// Lightweight non-blocking Claude call to generate soundscapeTags + suggestedMood
+// for a single scene. Called per-scene from the renderer after import.
+ipcMain.handle('scene:enrich', async (_, payload) => {
+  const keys = loadKeys();
+  if (!keys.claude) return { ok: false, reason: 'missing_key' };
+
+  const heading    = asTrimmedString(payload?.heading, 200);
+  const actionText = asTrimmedString(payload?.actionText, 4000);
+  if (!heading) return { ok: false, reason: 'missing_heading' };
+
+  const prompt = `Given this scene from a screenplay:
+
+HEADING: ${heading}
+ACTION: ${actionText || '(no action text)'}
+
+Return a JSON object with:
+- soundscapeTags: array of 3-5 short descriptive tags (e.g. "maritime", "industrial")
+- suggestedMood: one word
+- dominantLayers: array of which layers from ["BG","AMB","SFX","FOLEY","MX"] are likely most prominent
+
+Return ONLY valid JSON. No preamble.`;
+
+  try {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': keys.claude,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: 'claude-haiku-4-5-20251001',
+        max_tokens: 300,
+        stream: false,
+        messages: [{ role: 'user', content: prompt }],
+      }),
+    });
+    if (!res.ok) return { ok: false, reason: `API error ${res.status}` };
+    const data = await res.json();
+    const text  = data.content?.[0]?.text || '';
+    const clean = text.replace(/```json|```/g, '').trim();
+    const start = clean.indexOf('{');
+    const end   = clean.lastIndexOf('}');
+    if (start === -1 || end === -1) return { ok: false, reason: 'No JSON in response' };
+    return { ok: true, enrichment: JSON.parse(clean.slice(start, end + 1)) };
+  } catch (e) {
+    return { ok: false, reason: e.message };
+  }
+});
+
+// ── Window ────────────────────────────────────────────────────────────────────
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1200,
+    height: 840,
+    minWidth: 900,
+    minHeight: 640,
+    titleBarStyle: 'hiddenInset',
+    backgroundColor: '#080808',
+    icon: path.join(__dirname, '../assets/icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  win.loadFile(path.join(__dirname, 'index.html'));
+}
+
+app.whenReady().then(createWindow);
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
