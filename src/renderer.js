@@ -130,6 +130,14 @@ function setupEventHandlers() {
   document.getElementById('nm-input').addEventListener('keydown', handleNameInputKeydown);
   document.getElementById('layers').addEventListener('input', handleLayerInput);
   updateInfluenceLabel();
+
+  // Track editing state per-scene to prevent enrichment overwriting active edits
+  ['scene-desc', 'frame-range', 'style-constraints'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('focus', () => { const sc = scene(); if (sc) sc.isEditing = true; });
+    el.addEventListener('blur',  () => { const sc = scene(); if (sc) sc.isEditing = false; });
+  });
 }
 
 function handleActionClick(event) {
@@ -671,13 +679,13 @@ async function _analyzeScene() {
       style: sc.style,
       systemPrompt: CLAUDE_SYSTEM,
     });
-    if (!res.ok) { showErr(res.reason || 'Analysis failed'); return; }
+    if (!res.ok) { showErr(friendlyError(res.code || res.error || res.reason)); return; }
 
     sc.result = res.result;
     renderResults(S.activeScene);
     setMode('results');
   } catch(err) {
-    showErr('Failed: ' + err.message);
+    showErr(friendlyError(err.message));
   } finally {
     activeAnalyzeRequestId = null;
   }
@@ -915,8 +923,13 @@ function moveLayer(e, i, dir) {
 
 function deleteLayer(e, i) {
   e.stopPropagation();
-  const sc = scene();
-  sc.result.layers.splice(i, 1);
+  const sc     = scene();
+  const layers = sc.result.layers;
+  if (i < 0 || i >= layers.length) { console.warn('deleteLayer: index out of bounds', i); return; }
+  // Revoke blob URL for the layer being removed
+  const deletedUrl = sc.layerData[i]?.el?.audioUrl;
+  if (deletedUrl) URL.revokeObjectURL(deletedUrl);
+  layers.splice(i, 1);
   // Re-index layerData
   const newLD = {};
   Object.entries(sc.layerData).forEach(([k, v]) => {
@@ -970,6 +983,8 @@ async function genEL(i) {
     });
     if (!res.ok) throw new Error(res.reason || 'generation_failed');
     const blob = new Blob([res.buffer], { type: res.contentType || 'audio/mpeg' });
+    const existingUrl = sc.layerData[i]?.el?.audioUrl;
+    if (existingUrl) URL.revokeObjectURL(existingUrl);
     sc.layerData[i].el = { status:'ready', audioUrl: URL.createObjectURL(blob), blob };
   } catch(e) {
     sc.layerData[i].el = { status: 'error' };
@@ -1149,6 +1164,31 @@ function audioRow({ borderColor, playId, url, label, actions }) {
 // ─────────────────────────────────────────────────────────────────────────────
 // UTIL
 // ─────────────────────────────────────────────────────────────────────────────
+
+function friendlyError(codeOrReason) {
+  const c = String(codeOrReason || '');
+  if (c.includes('401')) return 'API key invalid — check your key in Settings';
+  if (c.includes('429')) return 'Rate limit hit — wait a moment and try again';
+  if (c === 'TIMEOUT')   return 'Request timed out — check your connection and retry';
+  if (c === 'ENOENT')    return 'File not found — it may have been moved or deleted';
+  if (c === 'PARSE_ERROR') return 'Something went wrong — please try again';
+  return 'Something went wrong — please try again';
+}
+
+function showToast(msg, duration = 4000) {
+  let toast = document.getElementById('sm-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'sm-toast';
+    toast.style.cssText = 'position:fixed;bottom:20px;right:20px;background:#2a2a2a;color:#c0c0c0;padding:8px 14px;border-radius:4px;font-size:11px;letter-spacing:1px;z-index:9999;display:none;font-family:var(--font-mono);border:1px solid #444';
+    document.body.appendChild(toast);
+  }
+  toast.textContent = msg;
+  toast.style.display = 'block';
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => { toast.style.display = 'none'; }, duration);
+}
+
 function esc(s) {
   return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
@@ -1372,10 +1412,11 @@ function loadScriptSceneIntoWorkspace(i) {
     actionBlock.classList.remove('visible');
   }
 
-  // Scene description (read-only in script mode — derived from script)
-  document.getElementById('scene-desc').value = sc.actionText
-    ? `${sc.heading}\n\n${sc.actionText}`
-    : sc.heading || '';
+  // Scene description (read-only in script mode — derived from script).
+  // Backward-compat: legacy .soundmap files used desc instead of actionText.
+  document.getElementById('scene-desc').value = sc.actionText !== undefined
+    ? (sc.actionText ? `${sc.heading}\n\n${sc.actionText}` : sc.heading || '')
+    : (sc.desc || sc.heading || '');
 
   // Frame range, fps, style/notes
   document.getElementById('frame-range').value       = sc.range || '';
@@ -1471,7 +1512,6 @@ async function loadScript() {
       soundscapeTags: [], suggestedMood: '', dominantLayers: [],
       brief: null, notes: '', createdAt: null, completedAt: null,
       frameRange: { start: null, end: null, fps: 23.976 },
-      desc:  s.heading + (s.actionText ? '\n\n' + s.actionText : ''),
       range: '', fps: '23.976', style: '', layerData: {},
     }));
   } else {
@@ -1573,8 +1613,9 @@ async function runEnrichmentQueue() {
     if (!S.projectMode) break;
     if (sc.soundscapeTags?.length) continue; // already enriched
     try {
-      const res = await window.soundmap.enrichScene({ heading: sc.heading, actionText: sc.actionText || '' });
+      const res = await window.soundmap.enrichScene({ heading: sc.heading, actionText: sc.actionText ?? sc.desc ?? '' });
       if (res.ok && res.enrichment) {
+        if (sc.isEditing) continue; // skip if user is actively editing this scene
         sc.soundscapeTags = res.enrichment.soundscapeTags || [];
         sc.suggestedMood  = res.enrichment.suggestedMood  || '';
         sc.dominantLayers = res.enrichment.dominantLayers || [];
@@ -1621,10 +1662,12 @@ async function analyzeScriptScene() {
   const rateLabel = info?.rate?.dropFrame ? `${info.rate.label} DF` : rate.label;
   const durNote  = info ? `Duration: ${info.seconds.toFixed(2)}s (${info.frames} frames @ ${rateLabel} fps).` : '';
 
-  // Build enriched scene description
+  // Build enriched scene description.
+  // Backward-compat: fall back to desc for legacy project files.
+  const sceneActionText = sc.actionText ?? sc.desc ?? '';
   const sceneContext = [
     `Scene ${sc.sceneNumber}: ${sc.heading}`,
-    sc.actionText ? `\nACTION:\n${sc.actionText}` : '',
+    sceneActionText ? `\nACTION:\n${sceneActionText}` : '',
     sc.suggestedMood ? `\nMood: ${sc.suggestedMood}` : '',
     sc.soundscapeTags?.length ? `\nSoundscape tags: ${sc.soundscapeTags.join(', ')}` : '',
     sc.dominantLayers?.length ? `\nDominant layers: ${sc.dominantLayers.join(', ')}` : '',
@@ -1644,7 +1687,7 @@ async function analyzeScriptScene() {
       style:        sc.notes || '',
       systemPrompt: CLAUDE_SYSTEM_SCRIPT,
     });
-    if (!res.ok) { showErr(res.reason || 'Analysis failed'); return; }
+    if (!res.ok) { showErr(friendlyError(res.code || res.error || res.reason)); return; }
 
     sc.result = res.result;
     sc.brief  = res.result; // persist in the scene object
@@ -1653,7 +1696,7 @@ async function analyzeScriptScene() {
     renderResults(S.activeScene);
     setMode('results');
   } catch(err) {
-    showErr('Failed: ' + err.message);
+    showErr(friendlyError(err.message));
   } finally {
     activeAnalyzeRequestId = null;
   }
@@ -1688,7 +1731,8 @@ function buildProjectPayload() {
     lastModified: new Date().toISOString(),
     scenes: S.scenes.map(sc => {
       // Don't persist transient runtime data (layerData audio blobs, result duplicates)
-      const { layerData, ...rest } = sc;
+      // Exclude legacy desc — canonical data lives in heading + actionText
+      const { layerData, desc, ...rest } = sc; // eslint-disable-line no-unused-vars
       return rest;
     }),
   };
@@ -1737,11 +1781,20 @@ async function loadRecentProject(filePath) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 let autoSaveTimer = null;
+let saving = false;
 function triggerAutoSave() {
   if (!S.projectMode || !S.projectFilePath) return;
   clearTimeout(autoSaveTimer);
-  autoSaveTimer = setTimeout(() => {
-    saveProject().catch(() => {});
+  autoSaveTimer = setTimeout(async () => {
+    if (saving) return;
+    saving = true;
+    try {
+      await saveProject();
+    } catch (err) {
+      showToast('Auto-save failed — check that the project file is accessible');
+    } finally {
+      saving = false;
+    }
   }, 2000);
 }
 
@@ -1750,6 +1803,13 @@ document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === 's') {
     e.preventDefault();
     saveProject().catch(err => console.error('Save failed:', err));
+  }
+});
+
+// Warn before closing with unsaved project changes
+window.addEventListener('beforeunload', (e) => {
+  if (S.projectDirty) {
+    e.returnValue = '';
   }
 });
 

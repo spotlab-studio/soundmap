@@ -21,6 +21,23 @@ async function getPdfParse() {
   return pdfParse;
 }
 
+// ── JSON extraction utility ───────────────────────────────────────────────────
+// Strips markdown fences, locates the outermost JSON object or array, and
+// parses it. Returns null on any parse failure so callers can return PARSE_ERROR.
+function extractJSON(text, type = 'object') {
+  const clean = String(text || '').replace(/```json|```/g, '').trim();
+  const open  = type === 'array' ? '[' : '{';
+  const close = type === 'array' ? ']' : '}';
+  const start = clean.indexOf(open);
+  const end   = clean.lastIndexOf(close);
+  if (start === -1 || end === -1 || end <= start) return null;
+  try {
+    return JSON.parse(clean.slice(start, end + 1));
+  } catch (_) {
+    return null;
+  }
+}
+
 // ── SFXScout CLI integration ──────────────────────────────────────────────────
 let sfxCLIPath = null;
 
@@ -183,18 +200,16 @@ ipcMain.handle('open-external', async (_, url) => {
 });
 
 // ── IPC: Sessions ─────────────────────────────────────────────────────────────
-ipcMain.handle('sessions:list', () => {
-  const dir = sessionsDir();
-  return fs.readdirSync(dir)
-    .filter(f => f.endsWith('.json'))
-    .map(f => {
-      try {
-        const raw = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
-        return { id: f.replace('.json', ''), name: raw.name, savedAt: raw.savedAt, sceneCount: (raw.scenes || []).length };
-      } catch { return null; }
-    })
-    .filter(Boolean)
-    .sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+ipcMain.handle('sessions:list', async () => {
+  const dir   = sessionsDir();
+  const files = (await fs.promises.readdir(dir)).filter(f => f.endsWith('.json'));
+  const entries = await Promise.all(files.map(async f => {
+    try {
+      const raw = JSON.parse(await fs.promises.readFile(path.join(dir, f), 'utf8'));
+      return { id: f.replace('.json', ''), name: raw.name, savedAt: raw.savedAt, sceneCount: (raw.scenes || []).length };
+    } catch { return null; }
+  }));
+  return entries.filter(Boolean).sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
 });
 
 ipcMain.handle('sessions:save', (_, session) => {
@@ -316,6 +331,8 @@ ipcMain.handle('anthropic:analyze', async (event, payload) => {
     return { ok: false, reason: 'missing_scene' };
   }
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
   let streamText = '';
 
   try {
@@ -333,9 +350,11 @@ ipcMain.handle('anthropic:analyze', async (event, payload) => {
         system: systemPrompt,
         messages: [{ role: 'user', content: userMsg }],
       }),
+      signal: controller.signal,
     });
 
     if (!res.ok) {
+      clearTimeout(timeoutId);
       return {
         ok: false,
         reason: `API error ${res.status}: ${(await res.text()).slice(0, 200)}`,
@@ -366,15 +385,15 @@ ipcMain.handle('anthropic:analyze', async (event, payload) => {
       }
     }
 
-    const clean = streamText.replace(/```json|```/g, '').trim();
-    const start = clean.indexOf('{');
-    const end = clean.lastIndexOf('}');
-    if (start === -1 || end === -1) {
-      return { ok: false, reason: 'Bad response: ' + clean.slice(0, 150) };
+    clearTimeout(timeoutId);
+    const result = extractJSON(streamText);
+    if (!result || !Array.isArray(result.layers)) {
+      return { ok: false, error: 'PARSE_ERROR' };
     }
-
-    return { ok: true, result: JSON.parse(clean.slice(start, end + 1)) };
+    return { ok: true, result };
   } catch (e) {
+    clearTimeout(timeoutId);
+    if (e.name === 'AbortError') return { ok: false, code: 'TIMEOUT' };
     return { ok: false, reason: 'Failed: ' + e.message };
   }
 });
@@ -388,6 +407,9 @@ ipcMain.handle('elevenlabs:generate', async (_, payload) => {
   const promptInfluence = clampNumber(payload?.promptInfluence, 0, 1, 0.3);
   if (!text) return { ok: false, reason: 'missing_text' };
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
+
   try {
     const res = await fetch('https://api.elevenlabs.io/v1/sound-generation', {
       method: 'POST',
@@ -400,16 +422,20 @@ ipcMain.handle('elevenlabs:generate', async (_, payload) => {
         duration_seconds: durationSeconds,
         prompt_influence: promptInfluence,
       }),
+      signal: controller.signal,
     });
 
-    if (!res.ok) return { ok: false, reason: `API error ${res.status}` };
+    if (!res.ok) { clearTimeout(timeoutId); return { ok: false, reason: `API error ${res.status}` }; }
     const arrayBuffer = await res.arrayBuffer();
+    clearTimeout(timeoutId);
     return {
       ok: true,
       buffer: Buffer.from(arrayBuffer),
       contentType: res.headers.get('content-type') || 'audio/mpeg',
     };
   } catch (e) {
+    clearTimeout(timeoutId);
+    if (e.name === 'AbortError') return { ok: false, code: 'TIMEOUT' };
     return { ok: false, reason: e.message };
   }
 });
@@ -485,8 +511,6 @@ ipcMain.handle('script:parse-fountain', (_, text) => {
           createdAt:   null,
           completedAt: null,
           frameRange:  { start: null, end: null, fps: 23.976 },
-          // Legacy workspace fields
-          desc:      heading,
           range:     '',
           fps:       '23.976',
           style:     '',
@@ -495,7 +519,6 @@ ipcMain.handle('script:parse-fountain', (_, text) => {
       } else if (currentScene && (token.type === 'action' || token.type === 'centered')) {
         if (currentScene.actionText) currentScene.actionText += '\n';
         currentScene.actionText += (token.text || '').trim();
-        currentScene.desc = currentScene.heading + '\n\n' + currentScene.actionText;
       }
     }
     if (currentScene) scenes.push(currentScene);
@@ -573,6 +596,8 @@ ipcMain.handle('script:parse-pdf-scenes', async (event, payload) => {
 ]
 Auto-number scenes if no explicit numbers are present. Return ONLY valid JSON.`;
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
   let streamText = '';
   try {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -589,9 +614,10 @@ Auto-number scenes if no explicit numbers are present. Return ONLY valid JSON.`;
         system: systemPrompt,
         messages: [{ role: 'user', content: `Parse this screenplay into scenes:\n\n${rawText}` }],
       }),
+      signal: controller.signal,
     });
 
-    if (!res.ok) return { ok: false, reason: `API error ${res.status}` };
+    if (!res.ok) { clearTimeout(timeoutId); return { ok: false, reason: `API error ${res.status}` }; }
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -616,13 +642,13 @@ Auto-number scenes if no explicit numbers are present. Return ONLY valid JSON.`;
       }
     }
 
-    const clean = streamText.replace(/```json|```/g, '').trim();
-    const start = clean.indexOf('[');
-    const end   = clean.lastIndexOf(']');
-    if (start === -1 || end === -1) return { ok: false, reason: 'No JSON array in response' };
-    const scenes = JSON.parse(clean.slice(start, end + 1));
+    clearTimeout(timeoutId);
+    const scenes = extractJSON(streamText, 'array');
+    if (!scenes) return { ok: false, error: 'PARSE_ERROR' };
     return { ok: true, scenes };
   } catch (e) {
+    clearTimeout(timeoutId);
+    if (e.name === 'AbortError') return { ok: false, code: 'TIMEOUT' };
     return { ok: false, reason: e.message };
   }
 });
@@ -803,6 +829,9 @@ Return a JSON object with:
 
 Return ONLY valid JSON. No preamble.`;
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
+
   try {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
@@ -817,16 +846,18 @@ Return ONLY valid JSON. No preamble.`;
         stream: false,
         messages: [{ role: 'user', content: prompt }],
       }),
+      signal: controller.signal,
     });
-    if (!res.ok) return { ok: false, reason: `API error ${res.status}` };
+    if (!res.ok) { clearTimeout(timeoutId); return { ok: false, reason: `API error ${res.status}` }; }
     const data = await res.json();
-    const text  = data.content?.[0]?.text || '';
-    const clean = text.replace(/```json|```/g, '').trim();
-    const start = clean.indexOf('{');
-    const end   = clean.lastIndexOf('}');
-    if (start === -1 || end === -1) return { ok: false, reason: 'No JSON in response' };
-    return { ok: true, enrichment: JSON.parse(clean.slice(start, end + 1)) };
+    clearTimeout(timeoutId);
+    const text = data.content?.[0]?.text || '';
+    const enrichment = extractJSON(text);
+    if (!enrichment) return { ok: false, error: 'PARSE_ERROR' };
+    return { ok: true, enrichment };
   } catch (e) {
+    clearTimeout(timeoutId);
+    if (e.name === 'AbortError') return { ok: false, code: 'TIMEOUT' };
     return { ok: false, reason: e.message };
   }
 });

@@ -270,4 +270,38 @@ All are lightweight and npm-installable. No breaking changes to existing Electro
 
 ---
 
+## 13. Branding & Visual Design
+
+### Colour Scheme Update
+SoundMap's UI should be updated to align with SFXScout and the broader Spotlab brand, as the two apps are designed as a paired suite.
+
+**Confirmed CSS variables (from spotlab.studio/sfxscout):**
+```css
+:root {
+  /* Primary Brand Colors */
+  --brand-cyan: #00fdfe;
+  --brand-glow: rgba(0, 253, 254, 0.35);
+
+  /* Background Neutrals */
+  --bg-dark: #0d1117;       /* Deepest background */
+  --bg-surface: #12171d;    /* Inner card/square color */
+  --bg-elevated: #181c22;   /* Subtle highlight for UI elements */
+
+  /* Text Accents */
+  --text-primary: #ffffff;
+  --text-muted: #8b949e;
+}
+```
+
+These should replace any hardcoded or placeholder colours in SoundMap's stylesheet. Define them as CSS custom properties in the global stylesheet so they stay consistent as the suite grows.
+
+### Logo
+SoundMap logo finalised at v3. Icon concept: waveform (left) transitioning through a map pin into a 5-row brief grid (right), representing the BG/AMB/SFX/FOLEY/MX layers. Same stroke weight, rounded caps, and colour as SFXScout — reads as a suite.
+
+- Source file: `soundmap-logo-v3.svg`
+- Colours: `--brand-cyan` on `--bg-surface`
+- macOS `.icns` set to be generated from SVG at packaging time — check pin legibility at 32px and below.
+
+**Target:** Apply updated colour scheme and logo as part of Phase 3 polish, after core functionality is stable.
+
 *Spec written March 2026. Ready for Phase 1 implementation.*

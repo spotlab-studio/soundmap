@@ -8,52 +8,63 @@
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 /* ── Theme variables ── */
+/* Spotlab brand palette (shared with SFXScout) */
 :root, [data-theme="dark"] {
-  --bg:        #0a0b0d;
-  --bg2:       #111317;
-  --bg3:       #171a1f;
-  --bg4:       #1d2128;
-  --border:    #232830;
-  --border2:   #303742;
-  --text:      #eceff4;
-  --text2:     #d6dbe3;
-  --text3:     #b4bcc8;
-  --muted:     #8f98a7;
-  --dim:       #697383;
-  --dimmer:    #414956;
-  --dimmest:   #252b34;
-  --label:     #94a0b1;
-  --btn-bg:    #e0e0e0;
-  --btn-fg:    #000;
-  --overlay:   rgba(0,0,0,0.88);
-  --modal-bg:  #12151a;
-  --zoom:      1;
-  --font-ui:   "SF Pro Text", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
-  --font-mono: "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --bg:          #0B1926;
+  --bg2:         #0F2233;
+  --bg3:         #14293f;
+  --bg4:         #1a3350;
+  --border:      #1e3048;
+  --border2:     #253d5c;
+  --text:        #eceff4;
+  --text2:       #d6dbe3;
+  --text3:       #CBD5E1;
+  --muted:       #94A3B8;
+  --dim:         #64748B;
+  --dimmer:      #334155;
+  --dimmest:     #1e2e3d;
+  --label:       #94A3B8;
+  --btn-bg:      #e0e0e0;
+  --btn-fg:      #000;
+  --overlay:     rgba(0,0,0,0.88);
+  --modal-bg:    #0a1520;
+  --accent:      #00D4E8;
+  --accent-dim:  rgba(0,212,232,0.12);
+  --accent-text: #00b8c8;
+  --radius:      12px;
+  --radius-sm:   8px;
+  --zoom:        1;
+  --font-ui:     "SF Pro Text", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --font-mono:   "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 }
 
 [data-theme="light"] {
-  --bg:        #f3f5f8;
-  --bg2:       #ffffff;
-  --bg3:       #e8edf3;
-  --bg4:       #dde4ec;
-  --border:    #cbd3de;
-  --border2:   #bcc7d4;
-  --text:      #17202a;
-  --text2:     #2b3642;
-  --text3:     #4a5666;
-  --muted:     #647284;
-  --dim:       #8793a2;
-  --dimmer:    #aab4c0;
-  --dimmest:   #d2d9e2;
-  --label:     #5b6778;
-  --btn-bg:    #1a1a1a;
-  --btn-fg:    #fff;
-  --overlay:   rgba(240,244,248,0.92);
-  --modal-bg:  #ffffff;
-  --zoom:      1;
-  --font-ui:   "SF Pro Text", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
-  --font-mono: "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --bg:          #f3f5f8;
+  --bg2:         #ffffff;
+  --bg3:         #e8edf3;
+  --bg4:         #dde4ec;
+  --border:      #cbd3de;
+  --border2:     #bcc7d4;
+  --text:        #0F172A;
+  --text2:       #2b3642;
+  --text3:       #4a5666;
+  --muted:       #64748B;
+  --dim:         #8793a2;
+  --dimmer:      #aab4c0;
+  --dimmest:     #d2d9e2;
+  --label:       #5b6778;
+  --btn-bg:      #1a1a1a;
+  --btn-fg:      #fff;
+  --overlay:     rgba(240,244,248,0.92);
+  --modal-bg:    #ffffff;
+  --accent:      #00D4E8;
+  --accent-dim:  rgba(0,212,232,0.10);
+  --accent-text: #0099AA;
+  --radius:      12px;
+  --radius-sm:   8px;
+  --zoom:        1;
+  --font-ui:     "SF Pro Text", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --font-mono:   "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 }
 
 html { font-size: calc(16px * var(--zoom)); }
@@ -93,7 +104,7 @@ body {
   transition: all 0.2s; font-family: var(--font-mono);
 }
 .badge.active-claude { color: var(--text3);  border-color: var(--dim); }
-.badge.active-el     { color: #33ccff;       border-color: #1e3d3d; }
+.badge.active-el     { color: var(--accent);  border-color: var(--accent-dim); }
 .badge.active-sfx    { color: #cc88ff;       border-color: #2d1e3d; }
 
 .tb-btn {
