@@ -63,6 +63,7 @@ const S = {
   sceneFilter:       '',      // text search
   sceneStatusFilter: '',      // '' | 'not_started' | 'in_progress' | 'complete'
   pendingImport:     null,    // scenes array waiting for confirmation
+  pendingReimport:   null,    // merge result waiting for re-import confirmation
 };
 
 let activeAnalyzeRequestId = null;
@@ -117,6 +118,7 @@ async function init() {
 
   renderSceneTabs();
   loadSceneIntoForm(0);
+  renderRecentProjectsInHome();
 }
 init();
 
@@ -130,6 +132,16 @@ function setupEventHandlers() {
   document.getElementById('nm-input').addEventListener('keydown', handleNameInputKeydown);
   document.getElementById('layers').addEventListener('input', handleLayerInput);
   updateInfluenceLabel();
+
+  // Debounced auto-save on frame range or notes change
+  document.getElementById('frame-range').addEventListener('input', debounce(() => {
+    saveWorkspaceToScene();
+    triggerAutoSave();
+  }, 1000));
+  document.getElementById('style-constraints').addEventListener('input', debounce(() => {
+    saveWorkspaceToScene();
+    triggerAutoSave();
+  }, 1000));
 
   // Track editing state per-scene to prevent enrichment overwriting active edits
   ['scene-desc', 'frame-range', 'style-constraints'].forEach(id => {
@@ -390,18 +402,41 @@ function formatTimecodeParts(h, m, s, f, sep) {
   return [h, m, s].map(n => String(n).padStart(2, '0')).join(':') + sep + String(f).padStart(2, '0');
 }
 
+// BEGIN_FRAME_TO_TC
+// Pure function: converts an absolute frame number to HH:MM:SS:FF.
+// Same logic as src/timecode.js — inlined here since renderer.js cannot require().
+function frameToTC(frame, fps) {
+  const f   = Number(frame);
+  const fpn = Number(fps);
+  if (frame == null || fps == null || frame === '' || fps === '' || !isFinite(f) || !isFinite(fpn) || fpn <= 0 || f < 0) {
+    return '--:--:--:--';
+  }
+  const fpsInt    = Math.round(fpn);
+  const totalSecs = Math.floor(f / fpsInt);
+  const ff = Math.floor(f) % fpsInt;
+  const ss = totalSecs % 60;
+  const mm = Math.floor(totalSecs / 60) % 60;
+  const hh = Math.floor(totalSecs / 3600);
+  const pad = n => String(n).padStart(2, '0');
+  return `${pad(hh)}:${pad(mm)}:${pad(ss)}:${pad(ff)}`;
+}
+// END_FRAME_TO_TC
+
 function onFrameRangeChange() {
   const rangeStr = document.getElementById('frame-range').value;
   const rate     = getFrameRate(document.getElementById('fps').value);
   const disp     = document.getElementById('tc-display');
   const info     = parseFrameRange(rangeStr, rate);
+  const sc       = scene();
   if (info) {
-    const rateLabel = info.rate.dropFrame ? `${info.rate.label} DF` : info.rate.label;
-    disp.textContent = `${info.frames} frames · ${info.seconds.toFixed(2)}s · ${info.durationTc} · ${rateLabel}`;
+    const fpsNum = info.rate.exact;
+    disp.textContent = `IN ${frameToTC(info.start, fpsNum)}  OUT ${frameToTC(info.end, fpsNum)}  DUR ${info.durationTc}`;
+    if (sc) sc.frameRange = { start: info.start, end: info.end, fps: fpsNum };
   } else {
     disp.textContent = '';
+    if (sc) sc.frameRange = { start: null, end: null, fps: null };
   }
-  if (scene()) scene().range = rangeStr;
+  if (sc) sc.range = rangeStr;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -672,7 +707,7 @@ async function _analyzeScene() {
   try {
     const res = await window.soundmap.analyzeScene({
       requestId: activeAnalyzeRequestId,
-      scene: sc.desc,
+      scene: buildBriefPrompt(null, sc.desc),
       range: sc.range || 'full scene',
       fps: sc.fps,
       durationNote: durNote,
@@ -724,6 +759,7 @@ function setMode(mode) {
   if (mode === 'analyzing') {
     document.getElementById('stream-preview').textContent = '';
   }
+  if (mode === 'empty') updateEmptyState();
 }
 
 function showErr(msg) {
@@ -1234,6 +1270,8 @@ function enterProjectMode(projectData, filePath) {
   show('save-project-btn',   true);
   show('export-btn',         false);
   show('export-project-btn', true);
+  show('export-csv-btn',     true);
+  show('export-txt-btn',     true);
 
   // Show scene list panel, hide scene tabs
   document.getElementById('scene-list-pane').classList.add('visible');
@@ -1242,6 +1280,9 @@ function enterProjectMode(projectData, filePath) {
   renderSceneList();
   if (S.scenes.length > 0) {
     switchScriptScene(0);
+  } else {
+    setMode('empty');
+    updateEmptyState();
   }
   setProjectDirty(false);
 }
@@ -1261,6 +1302,8 @@ function exitProjectMode() {
   show('save-project-btn',   false);
   show('export-btn',         false);
   show('export-project-btn', false);
+  show('export-csv-btn',     false);
+  show('export-txt-btn',     false);
 
   document.getElementById('scene-list-pane').classList.remove('visible');
   document.getElementById('scene-tabs').style.display = '';
@@ -1281,7 +1324,12 @@ function getFilteredScenes() {
   const text   = S.sceneFilter.toLowerCase().trim();
   const status = S.sceneStatusFilter;
   return S.scenes.reduce((acc, sc, i) => {
-    const matchText   = !text   || (sc.heading || '').toLowerCase().includes(text) || (sc.location || '').toLowerCase().includes(text);
+    if (sc.status === 'removed') return acc; // removed scenes rendered separately
+    const matchText = !text || [
+      sc.location  || '',
+      sc.timeOfDay || '',
+      String(sc.sceneNumber || i + 1),
+    ].some(s => s.toLowerCase().includes(text));
     const matchStatus = !status || sc.status === status;
     if (matchText && matchStatus) acc.push({ sc, i });
     return acc;
@@ -1295,11 +1343,29 @@ function renderSceneList() {
 
   const all      = S.scenes;
   const filtered = getFilteredScenes();
-  const complete = all.filter(s => s.status === 'complete').length;
-  const remaining = all.length - complete;
-  count.textContent = `${all.length} scenes · ${complete} complete · ${remaining} remaining`;
+  const active   = all.filter(s => s.status !== 'removed');
+  const complete = active.filter(s => s.status === 'complete').length;
+  const remaining = active.length - complete;
+  count.textContent = `${active.length} scenes · ${complete} complete · ${remaining} remaining`;
 
   body.replaceChildren();
+
+  if (all.length === 0) {
+    const empty = document.createElement('div');
+    empty.style.cssText = 'padding:24px 10px;text-align:center;font-size:0.5rem;letter-spacing:1px;color:var(--label);font-family:var(--font-mono);line-height:2.2';
+    empty.innerHTML = 'NO SCENES<br><span style="font-size:0.46rem;color:var(--dimmer)">LOAD A SCRIPT TO GET STARTED</span>';
+    body.appendChild(empty);
+    return;
+  }
+
+  if (filtered.length === 0) {
+    const msg = document.createElement('div');
+    msg.style.cssText = 'padding:20px 10px;text-align:center;font-size:0.5rem;letter-spacing:1px;color:var(--label);font-family:var(--font-mono)';
+    msg.textContent = 'NO SCENES MATCH';
+    body.appendChild(msg);
+    return;
+  }
+
   filtered.forEach(({ sc, i }) => {
     const card = document.createElement('div');
     card.className = 'scene-card' + (i === S.activeScene ? ' active' : '');
@@ -1353,6 +1419,47 @@ function renderSceneList() {
     card.append(dot, info);
     body.appendChild(card);
   });
+
+  // Removed scenes — appended at the bottom with distinct visual treatment
+  const removedScenes = all.reduce((acc, sc, i) => {
+    if (sc.status === 'removed') acc.push({ sc, i });
+    return acc;
+  }, []);
+
+  if (removedScenes.length > 0) {
+    const divider = document.createElement('div');
+    divider.style.cssText = 'padding:6px 10px 4px;font-size:0.44rem;letter-spacing:1.4px;color:var(--muted);font-family:var(--font-mono);border-top:1px solid var(--border);margin-top:6px';
+    divider.textContent = 'REMOVED FROM SCRIPT';
+    body.appendChild(divider);
+
+    removedScenes.forEach(({ sc, i }) => {
+      const card = document.createElement('div');
+      card.className = 'scene-card removed';
+
+      const badge = document.createElement('div');
+      badge.className = 'sc-badge-removed';
+      badge.textContent = 'REMOVED';
+
+      const info = document.createElement('div');
+      info.className = 'sc-info';
+
+      const num = document.createElement('div');
+      num.className = 'sc-num';
+      num.textContent = 'SC ' + (sc.sceneNumber || i + 1);
+
+      const locRow = document.createElement('div');
+      locRow.style.cssText = 'display:flex;align-items:center;gap:3px';
+
+      const loc = document.createElement('span');
+      loc.className = 'sc-loc';
+      loc.textContent = sc.location || sc.heading || '';
+      locRow.appendChild(loc);
+
+      info.append(num, locRow);
+      card.append(badge, info);
+      body.appendChild(card);
+    });
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1457,6 +1564,15 @@ function markSceneComplete() {
   renderSceneList();
   loadScriptSceneIntoWorkspace(S.activeScene);
   triggerAutoSave();
+
+  // Auto-advance to next incomplete scene
+  const currentIdx = S.activeScene;
+  const nextIdx = S.scenes.findIndex(
+    (s, i) => i > currentIdx && (s.status === 'not_started' || s.status === 'in_progress')
+  );
+  if (nextIdx !== -1) {
+    setTimeout(() => switchScriptScene(nextIdx), 400);
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1485,8 +1601,7 @@ async function loadScript() {
     if (!parsed.ok) { alert('Failed to parse Fountain file: ' + parsed.reason); return; }
     scenes = parsed.scenes;
     if (!scenes.length) warnings.push('No scene headings found in file.');
-    const noNums = scenes.some(s => !s.sceneNumber);
-    if (noNums) warnings.push('Scene numbers not found — auto-numbered.');
+    warnings.push(...(parsed.warnings || []));
   } else if (result.format === 'pdf') {
     if (result.isScanned) {
       showScannedPDFWarning();
@@ -1499,6 +1614,7 @@ async function loadScript() {
     const parsed = await window.soundmap.scriptParsePDF({ text: result.text, requestId });
     setMode('empty');
     if (!parsed.ok) { alert('Failed to parse PDF: ' + parsed.reason); return; }
+    warnings.push(...(parsed.warnings || []));
     scenes = parsed.scenes.map((s, idx) => ({
       id:           'scene_' + String(s.sceneNumber || idx + 1).padStart(3, '0'),
       sceneNumber:  s.sceneNumber || String(idx + 1),
@@ -1515,6 +1631,18 @@ async function loadScript() {
       range: '', fps: '23.976', style: '', layerData: {},
     }));
   } else {
+    return;
+  }
+
+  // Re-import: project already has active scenes — show diff modal instead.
+  const activeScenes = S.projectMode
+    ? S.scenes.filter(s => s.status !== 'removed')
+    : [];
+
+  if (activeScenes.length > 0) {
+    const mergeResult = mergeScenes(S.scenes, scenes);
+    S.pendingReimport = { mergeResult, filename: result.filename };
+    showReimportModal(result.filename, mergeResult);
     return;
   }
 
@@ -1553,28 +1681,92 @@ function closeImportModal() {
   document.getElementById('import-modal').classList.remove('open');
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// RE-IMPORT MODAL — script revised into existing project
+// ─────────────────────────────────────────────────────────────────────────────
+
+function showReimportModal(filename, mergeResult) {
+  const { scenes, added, removed, updated, preserved } = mergeResult;
+
+  const parts = [];
+  if (added.length)     parts.push(`${added.length} scene${added.length !== 1 ? 's' : ''} added`);
+  if (removed.length)   parts.push(`${removed.length} removed`);
+  if (updated.length)   parts.push(`${updated.length} updated`);
+  if (preserved.length) parts.push(`${preserved.length} unchanged`);
+
+  document.getElementById('reimport-modal-sub').textContent =
+    `${filename} — ${parts.join(', ') || 'no changes detected'}`;
+
+  const addedSet   = new Set(added);
+  const removedSet = new Set(removed);
+  const updatedSet = new Set(updated);
+
+  const list = document.getElementById('reimport-scene-list');
+  list.replaceChildren();
+
+  scenes.forEach(s => {
+    let diffType = null;
+    if (addedSet.has(s.id))   diffType = 'added';
+    else if (removedSet.has(s.id)) diffType = 'removed';
+    else if (updatedSet.has(s.id)) diffType = 'updated';
+    else return; // unchanged — not listed
+
+    const row   = document.createElement('div');
+    row.className = `ip-scene-row ${diffType}`;
+
+    const num   = document.createElement('span');
+    num.className = 'ip-scene-num';
+    num.textContent = s.sceneNumber || '';
+
+    const head  = document.createElement('span');
+    head.className = 'ip-scene-head';
+    head.textContent = s.heading || '';
+
+    const badge = document.createElement('span');
+    badge.className = `ip-diff-badge ${diffType}`;
+    badge.textContent = diffType.toUpperCase();
+
+    row.append(num, head, badge);
+    list.appendChild(row);
+  });
+
+  if (list.children.length === 0) {
+    const msg = document.createElement('div');
+    msg.style.cssText = 'padding:20px;text-align:center;font-size:0.52rem;color:var(--muted);font-family:var(--font-mono)';
+    msg.textContent = 'NO CHANGES DETECTED';
+    list.appendChild(msg);
+  }
+
+  document.getElementById('reimport-modal').classList.add('open');
+}
+
+function closeReimportModal() {
+  document.getElementById('reimport-modal').classList.remove('open');
+  S.pendingReimport = null;
+}
+
+async function applyReimport() {
+  if (!S.pendingReimport) return;
+  const { mergeResult } = S.pendingReimport;
+  closeReimportModal();
+
+  S.scenes = mergeResult.scenes;
+  if (S.projectData) S.projectData.scenes = S.scenes;
+
+  const firstActive = S.scenes.findIndex(s => s.status !== 'removed');
+  S.activeScene = Math.max(0, firstActive);
+
+  setProjectDirty(true);
+  renderSceneList();
+  if (firstActive >= 0) {
+    loadScriptSceneIntoWorkspace(firstActive);
+  }
+  triggerAutoSave();
+}
+
 async function confirmImport() {
   if (!S.pendingImport) return;
   const { scenes } = S.pendingImport;
-
-  // If project already loaded: attempt to match existing scenes (re-import)
-  if (S.projectMode && S.scenes.length > 0) {
-    const existing = new Map(S.scenes.map(s => [s.heading, s]));
-    scenes.forEach(s => {
-      const prev = existing.get(s.heading);
-      if (prev) {
-        s.brief     = prev.brief || null;
-        s.result    = prev.result || null;
-        s.status    = prev.status || 'not_started';
-        s.notes     = prev.notes || '';
-        s.layerData = prev.layerData || {};
-        s.range     = prev.range || '';
-        s.fps       = prev.fps || '23.976';
-        s.soundscapeTags = prev.soundscapeTags || [];
-        s.suggestedMood  = prev.suggestedMood  || '';
-      }
-    });
-  }
 
   S.pendingImport = null;
   closeImportModal();
@@ -1639,6 +1831,47 @@ const CLAUDE_SYSTEM_SCRIPT = CLAUDE_SYSTEM + `
 
 You are working from a screenplay scene. The scene heading, action text, location, time of day, and pre-analyzed soundscape tags are provided. Use all of this context to produce a richer, more specific brief than you would from a bare description.`;
 
+// ── buildBriefPrompt ──────────────────────────────────────────────────────────
+// Pure function: scene object + user description → prompt string for payload.scene.
+// When sceneObj.heading is absent (freeform/ad-hoc mode) returns userDesc unchanged
+// so the Claude call is identical to v0.2.0.
+// BEGIN_BUILD_BRIEF_PROMPT
+function buildBriefPrompt(sceneObj, userDesc) {
+  if (!sceneObj?.heading) return userDesc || '';
+
+  const lines = [
+    'SCENE CONTEXT (from screenplay):',
+    `Heading: ${sceneObj.heading}`,
+  ];
+
+  const setting = [sceneObj.intExt, sceneObj.location].filter(Boolean).join(' — ');
+  if (setting) lines.push(`Setting: ${setting}`);
+
+  if (sceneObj.timeOfDay) lines.push(`Time of day: ${sceneObj.timeOfDay}`);
+
+  const actionText = sceneObj.actionText ?? userDesc ?? '';
+  if (actionText) {
+    lines.push('', 'Script description:');
+    lines.push(actionText);
+  }
+
+  if (sceneObj.soundscapeTags?.length) {
+    lines.push(`Suggested soundscape tags: ${sceneObj.soundscapeTags.join(', ')}`);
+    if (sceneObj.suggestedMood) lines.push(`Suggested mood: ${sceneObj.suggestedMood}`);
+    if (sceneObj.dominantLayers?.length) lines.push(`Dominant layers: ${sceneObj.dominantLayers.join(', ')}`);
+  }
+
+  if (sceneObj.frameRange?.start != null && sceneObj.frameRange?.end != null) {
+    const fps = sceneObj.frameRange.fps ?? sceneObj.fps ?? '24';
+    lines.push(`Frame range: ${sceneObj.frameRange.start} — ${sceneObj.frameRange.end} @ ${fps}fps`);
+  }
+
+  if (sceneObj.notes) lines.push(`Editor notes: ${sceneObj.notes}`);
+
+  return lines.join('\n');
+}
+// END_BUILD_BRIEF_PROMPT
+
 // Override analyze() for script mode
 async function analyzeScriptScene() {
   saveWorkspaceToScene();
@@ -1662,29 +1895,17 @@ async function analyzeScriptScene() {
   const rateLabel = info?.rate?.dropFrame ? `${info.rate.label} DF` : rate.label;
   const durNote  = info ? `Duration: ${info.seconds.toFixed(2)}s (${info.frames} frames @ ${rateLabel} fps).` : '';
 
-  // Build enriched scene description.
-  // Backward-compat: fall back to desc for legacy project files.
-  const sceneActionText = sc.actionText ?? sc.desc ?? '';
-  const sceneContext = [
-    `Scene ${sc.sceneNumber}: ${sc.heading}`,
-    sceneActionText ? `\nACTION:\n${sceneActionText}` : '',
-    sc.suggestedMood ? `\nMood: ${sc.suggestedMood}` : '',
-    sc.soundscapeTags?.length ? `\nSoundscape tags: ${sc.soundscapeTags.join(', ')}` : '',
-    sc.dominantLayers?.length ? `\nDominant layers: ${sc.dominantLayers.join(', ')}` : '',
-    sc.notes ? `\nEditor notes: ${sc.notes}` : '',
-  ].filter(Boolean).join('');
-
   activeAnalyzeRequestId = 'an_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
   activeAnalyzeText = '';
 
   try {
     const res = await window.soundmap.analyzeScene({
       requestId:    activeAnalyzeRequestId,
-      scene:        sceneContext,
+      scene:        buildBriefPrompt(sc, sc.desc),
       range:        sc.range || 'full scene',
       fps:          sc.fps || '23.976',
       durationNote: durNote,
-      style:        sc.notes || '',
+      style:        '',
       systemPrompt: CLAUDE_SYSTEM_SCRIPT,
     });
     if (!res.ok) { showErr(friendlyError(res.code || res.error || res.reason)); return; }
@@ -1708,6 +1929,17 @@ async function analyzeScriptScene() {
 
 function onSceneSearchInput(value) {
   S.sceneFilter = value;
+  const clearBtn = document.getElementById('scene-search-clear');
+  if (clearBtn) clearBtn.style.display = value ? '' : 'none';
+  renderSceneList();
+}
+
+function clearSceneFilter() {
+  S.sceneFilter = '';
+  const input = document.getElementById('scene-list-search');
+  if (input) input.value = '';
+  const clearBtn = document.getElementById('scene-search-clear');
+  if (clearBtn) clearBtn.style.display = 'none';
   renderSceneList();
 }
 
@@ -1763,39 +1995,184 @@ async function openProject() {
 
 async function newProject() {
   if (S.projectDirty) {
-    // Browser-native confirm (Electron shows native dialog)
     if (!confirm('You have unsaved changes. Discard and create a new project?')) return;
   }
-  exitProjectMode();
+  showNewProjectModal();
 }
 
 async function loadRecentProject(filePath) {
   const res = await window.soundmap.projectLoad(filePath);
-  if (!res.ok) { alert('Could not open project: ' + (res.reason || 'file not found')); return; }
+  if (!res.ok) {
+    try { await window.projectAPI.removeRecent(filePath); } catch (_) {}
+    await renderRecentProjectsInHome();
+    showToast('Project not found — it may have been moved or deleted.');
+    return;
+  }
   closeSessions();
   enterProjectMode(res.project, res.filePath);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// DEBOUNCE UTILITY
+// ─────────────────────────────────────────────────────────────────────────────
+// BEGIN_DEBOUNCE
+// Same logic as src/utils.js — inlined here since renderer.js cannot require().
+function debounce(fn, ms) {
+  let timer = null;
+  return function debounced(...args) {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn.apply(this, args), ms);
+  };
+}
+// END_DEBOUNCE
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SCRIPT MERGER  (inlined from src/scriptMerger.js)
+// Same logic as src/scriptMerger.js — inlined here since renderer.js cannot require().
+// ─────────────────────────────────────────────────────────────────────────────
+// BEGIN_SCRIPT_MERGER
+const POSITION_FALLBACK_THRESHOLD = 0.3;
+
+function mergeScenes(existingScenes, incomingScenes) {
+  const byHeading = new Map();
+  const byNumber  = new Map();
+
+  existingScenes.forEach(sc => {
+    if (sc.status === 'removed') return;
+    if (sc.heading)     byHeading.set(sc.heading, sc);
+    if (sc.sceneNumber) byNumber.set(String(sc.sceneNumber), sc);
+  });
+
+  const matchedExistingIds = new Set();
+  const matched = new Map();
+
+  for (let i = 0; i < incomingScenes.length; i++) {
+    const inc = incomingScenes[i];
+
+    if (inc.heading && byHeading.has(inc.heading)) {
+      const ex = byHeading.get(inc.heading);
+      if (!matchedExistingIds.has(ex.id)) {
+        matched.set(i, { existing: ex, reason: 'heading' });
+        matchedExistingIds.add(ex.id);
+        continue;
+      }
+    }
+
+    const incNum = String(inc.sceneNumber || '');
+    if (incNum && byNumber.has(incNum)) {
+      const ex = byNumber.get(incNum);
+      if (!matchedExistingIds.has(ex.id) && ex.heading !== inc.heading) {
+        matched.set(i, { existing: ex, reason: 'number' });
+        matchedExistingIds.add(ex.id);
+        continue;
+      }
+    }
+  }
+
+  const unmatchedIncoming = [];
+  for (let i = 0; i < incomingScenes.length; i++) {
+    if (!matched.has(i)) unmatchedIncoming.push(i);
+  }
+
+  const fractionUnmatched = incomingScenes.length > 0
+    ? unmatchedIncoming.length / incomingScenes.length
+    : 0;
+
+  if (fractionUnmatched < POSITION_FALLBACK_THRESHOLD && unmatchedIncoming.length > 0) {
+    const unmatchedExisting = existingScenes.filter(
+      sc => sc.status !== 'removed' && !matchedExistingIds.has(sc.id)
+    );
+    const pairCount = Math.min(unmatchedIncoming.length, unmatchedExisting.length);
+    for (let j = 0; j < pairCount; j++) {
+      const incIdx = unmatchedIncoming[j];
+      const ex     = unmatchedExisting[j];
+      matched.set(incIdx, { existing: ex, reason: 'position' });
+      matchedExistingIds.add(ex.id);
+    }
+  }
+
+  const added     = [];
+  const updated   = [];
+  const preserved = [];
+  const mergedScenes = [];
+
+  for (let i = 0; i < incomingScenes.length; i++) {
+    const inc   = incomingScenes[i];
+    const match = matched.get(i);
+
+    if (match) {
+      const { existing, reason } = match;
+      const mergedScene = {
+        ...inc,
+        id:          existing.id,
+        brief:       existing.brief != null ? existing.brief : (inc.brief ?? null),
+        status:      existing.status && existing.status !== 'removed'
+                       ? existing.status
+                       : 'not_started',
+        completedAt: existing.completedAt ?? null,
+        notes:       existing.notes       ?? '',
+        frameRange:  existing.frameRange  ?? { start: null, end: null, fps: null },
+      };
+
+      if (reason === 'heading') {
+        preserved.push(existing.id);
+      } else {
+        updated.push(existing.id);
+      }
+      mergedScenes.push(mergedScene);
+    } else {
+      mergedScenes.push({ ...inc });
+      added.push(inc.id);
+    }
+  }
+
+  const removed = [];
+  const now = new Date().toISOString();
+
+  existingScenes.forEach(sc => {
+    if (matchedExistingIds.has(sc.id)) return;
+    if (sc.status === 'removed') {
+      mergedScenes.push(sc);
+    } else {
+      mergedScenes.push({ ...sc, status: 'removed', removedAt: now });
+    }
+    removed.push(sc.id);
+  });
+
+  return { scenes: mergedScenes, added, removed, updated, preserved };
+}
+// END_SCRIPT_MERGER
+
+// ─────────────────────────────────────────────────────────────────────────────
 // AUTO-SAVE  (Step 12)
 // ─────────────────────────────────────────────────────────────────────────────
 
-let autoSaveTimer = null;
 let saving = false;
+
+function showSaveIndicator() {
+  const el = document.getElementById('save-indicator');
+  if (!el) return;
+  el.style.display = '';
+  clearTimeout(el._hideTimer);
+  el._hideTimer = setTimeout(() => { el.style.display = 'none'; }, 2000);
+}
+
+const _debouncedDoSave = debounce(async function() {
+  if (!S.projectMode || !S.projectFilePath || saving) return;
+  saving = true;
+  try {
+    await saveProject();
+    showSaveIndicator();
+  } catch (err) {
+    showToast('Auto-save failed — check that the project file is accessible');
+  } finally {
+    saving = false;
+  }
+}, 2000);
+
 function triggerAutoSave() {
   if (!S.projectMode || !S.projectFilePath) return;
-  clearTimeout(autoSaveTimer);
-  autoSaveTimer = setTimeout(async () => {
-    if (saving) return;
-    saving = true;
-    try {
-      await saveProject();
-    } catch (err) {
-      showToast('Auto-save failed — check that the project file is accessible');
-    } finally {
-      saving = false;
-    }
-  }, 2000);
+  _debouncedDoSave();
 }
 
 // Keyboard shortcut: Cmd+S
@@ -1814,8 +2191,53 @@ window.addEventListener('beforeunload', (e) => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// RECENT PROJECTS (shown inside sessions panel when no project loaded)  (Step 13)
+// RECENT PROJECTS — launch screen + sessions panel  (Step 13)
 // ─────────────────────────────────────────────────────────────────────────────
+
+function formatRecentDate(ts) {
+  const dt = new Date(ts);
+  const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const dd = String(dt.getDate()).padStart(2, '0');
+  return `${dd} ${MONTHS[dt.getMonth()]} ${dt.getFullYear()}`;
+}
+
+async function renderRecentProjectsInHome() {
+  const listEl = document.getElementById('recent-projects-list');
+  if (!listEl) return;
+  let recent = [];
+  try { recent = await window.projectAPI.getRecent(); } catch (_) {}
+  listEl.replaceChildren();
+  if (!recent.length) {
+    const msg = document.createElement('div');
+    msg.style.cssText = 'font-size:0.48rem;color:var(--dimmer);letter-spacing:0.8px;font-family:var(--font-mono);text-align:center';
+    msg.textContent = 'NO RECENT PROJECTS';
+    listEl.appendChild(msg);
+    return;
+  }
+  recent.slice(0, 5).forEach(r => {
+    const item    = document.createElement('div');
+    item.className     = 'recent-project-item';
+    item.dataset.action   = 'load-recent-project';
+    item.dataset.filePath = r.filePath;
+
+    const name = document.createElement('div');
+    name.className   = 'rp-name';
+    name.textContent = r.projectName || 'Untitled';
+
+    const pathEl = document.createElement('div');
+    pathEl.className   = 'rp-path';
+    const p = r.filePath || '';
+    pathEl.textContent = p.length > 42 ? '…' + p.slice(-42) : p;
+    pathEl.title       = p;
+
+    const dateEl = document.createElement('div');
+    dateEl.className   = 'rp-date';
+    dateEl.textContent = r.openedAt ? formatRecentDate(r.openedAt) : '';
+
+    item.append(name, pathEl, dateEl);
+    listEl.appendChild(item);
+  });
+}
 
 async function openSessionsOrRecent() {
   if (S.projectMode) {
@@ -1889,83 +2311,45 @@ function closeExportMenu() {
 
 async function exportPDFReport() {
   closeExportMenu();
-  const completed = S.scenes.filter(sc => sc.brief);
-  if (!completed.length) { alert('No scenes with generated briefs to export.'); return; }
+  const completed = S.scenes.filter(sc => sc.status === 'complete');
+  if (!completed.length) { alert('No completed scenes to export.'); return; }
 
-  const dk = isDark();
-  const bg = dk ? '#080808' : '#ffffff';
-  const fg = dk ? '#c0c0c0' : '#1a1a1a';
-  const dm = dk ? '#444'    : '#888';
-  const bd = dk ? '#1a1a1a' : '#e0e0e0';
-
-  const sceneHTMLs = completed.map(sc => {
-    const r = sc.brief;
-    const layersHTML = (r.layers || []).map(l => {
-      const cat = CAT[l.category] || CAT.SFX;
-      const tc  = dk ? cat.text : cat.textL;
-      const bc  = dk ? cat.border : cat.borderL;
-      const priColor = l.priority==='essential' ? '#ff4d4d' : l.priority==='important' ? '#ffcc33' : dm;
-      return `<div style="margin-bottom:8px;padding:8px 10px;border:1px solid ${bd};border-left:3px solid ${priColor};border-radius:3px">
-        <div style="display:flex;gap:6px;align-items:center;margin-bottom:4px">
-          <span style="font-size:7px;letter-spacing:2px;padding:1px 4px;border:1px solid ${bc};border-radius:2px;color:${tc}">${esc(l.category)}</span>
-          <strong style="font-size:11px;color:${fg}">${esc(l.label)}</strong>
-          <span style="font-size:7px;color:${dm};margin-left:auto">${esc(l.priority)}</span>
-        </div>
-        <p style="font-size:10px;color:${dm};line-height:1.6;margin:0">${esc(l.description)}</p>
-      </div>`;
-    }).join('');
-    return `
-<div style="page-break-inside:avoid;margin-bottom:30px;border:1px solid ${bd};border-radius:4px;padding:14px 18px">
-  <h2 style="font-size:11px;letter-spacing:3px;margin-bottom:3px;color:${fg}">${esc(sc.heading)}</h2>
-  <p style="font-size:9px;color:${dm};margin-bottom:10px">${esc(r.scene_summary||'')} · Tone: ${esc(r.emotional_tone||'')}</p>
-  ${layersHTML}
-  ${r.editorial_notes ? `<p style="font-size:9px;color:${dm};font-style:italic;border-top:1px solid ${bd};padding-top:8px;margin-top:8px">${esc(r.editorial_notes)}</p>` : ''}
-</div>`;
-  }).join('');
-
-  const html = `<!DOCTYPE html><html><head><meta charset="UTF-8">
-<style>body{background:${bg};color:${fg};font-family:'Courier New',monospace;padding:36px 48px;font-size:11px;line-height:1.6}h1{font-size:18px;letter-spacing:6px;margin-bottom:3px}h3{font-size:8px;letter-spacing:3px;color:${dm};margin-bottom:22px}</style>
-</head><body>
-<h1>SOUNDMAP</h1>
-<h3>${esc((S.projectData?.projectName || 'SOUND DESIGN BRIEF').toUpperCase())} · ${completed.length} SCENES</h3>
-${sceneHTMLs}
-</body></html>`;
-
-  const projectName = S.projectData?.projectName || 'soundmap';
-  await window.soundmap.exportPDF({ html, defaultName: toSafeStem(projectName) + '-brief-report' });
+  const project = { ...(S.projectData || {}), scenes: S.scenes };
+  const res = await window.projectAPI.exportBriefReport(project);
+  if (res?.cancelled) return;
+  if (res?.success) {
+    const filename = res.path ? res.path.split('/').pop() : 'brief';
+    showToast(`Brief exported to ${filename}`);
+  } else {
+    showToast('Export failed — check console for details.');
+  }
 }
 
 async function exportCSV() {
   closeExportMenu();
-  const rate = getFrameRate('23.976');
-  const rows = S.scenes.map(sc => {
-    const info = parseFrameRange(sc.range, getFrameRate(sc.fps || '23.976'));
-    const startFrame = sc.frameRange?.start ?? (info?.start ?? '');
-    const endFrame   = sc.frameRange?.end   ?? (info?.end   ?? '');
-    const tcIn  = info ? framesToTimecode(info.start, info.rate) : '';
-    const tcOut = info ? framesToTimecode(info.end,   info.rate) : '';
-    return {
-      sceneNumber: sc.sceneNumber || '',
-      heading:     sc.heading || '',
-      intExt:      sc.intExt  || '',
-      location:    sc.location || '',
-      timeOfDay:   sc.timeOfDay || '',
-      status:      sc.status || 'not_started',
-      soundscapeTags: sc.soundscapeTags || [],
-      frameIn:  startFrame,
-      frameOut: endFrame,
-      tcIn, tcOut,
-      notes: sc.notes || '',
-    };
-  });
-  await window.soundmap.exportCSV({ projectName: S.projectData?.projectName, rows });
+  const project = { ...(S.projectData || {}), scenes: S.scenes };
+  const res = await window.projectAPI.exportSpottingLog(project);
+  if (res?.cancelled) return;
+  if (res?.success) {
+    const filename = res.path ? res.path.split('/').pop() : 'log';
+    showToast(`Spotting log exported to ${filename}`);
+  } else {
+    showToast('CSV export failed — check console for details.');
+  }
 }
 
 async function exportSceneTxt() {
   closeExportMenu();
-  const scenesWithBriefs = S.scenes.filter(sc => sc.brief);
-  if (!scenesWithBriefs.length) { alert('No scenes with generated briefs to export.'); return; }
-  await window.soundmap.exportSceneTxt({ scenes: scenesWithBriefs });
+  const completed = S.scenes.filter(sc => sc.status === 'complete' && sc.brief);
+  if (!completed.length) { alert('No completed scene briefs to export.'); return; }
+  const project = { ...(S.projectData || {}), scenes: S.scenes };
+  const res = await window.projectAPI.exportSceneTxt(project);
+  if (res?.cancelled) return;
+  if (res?.success) {
+    showToast(`${res.count} scene brief${res.count !== 1 ? 's' : ''} exported to ${res.folderPath}`);
+  } else {
+    showToast('TXT export failed — check console for details.');
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1973,8 +2357,59 @@ async function exportSceneTxt() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function showScannedPDFWarning() {
-  alert('This appears to be a scanned or image-based PDF — text extraction failed.\n\nSoundMap cannot parse scanned PDFs. Please export your screenplay as a Fountain (.fountain) file from your screenwriting app and import that instead.');
+  alert('This PDF appears to be scanned or image-only and cannot be read. Please use a text-based PDF or export a Fountain file from your screenwriting app.');
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// EMPTY STATE  (Step 5 — home vs workspace)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function updateEmptyState() {
+  const homeEl = document.getElementById('empty-home');
+  const workEl = document.getElementById('empty-workspace');
+  if (homeEl) homeEl.style.display = S.projectMode ? 'none' : 'flex';
+  if (workEl) workEl.style.display = S.projectMode ? 'flex' : 'none';
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// NEW PROJECT MODAL  (Step 11)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function showNewProjectModal() {
+  document.getElementById('np-name').value = '';
+  document.getElementById('np-fps').value  = '23.976';
+  document.getElementById('new-project-modal').classList.add('open');
+  setTimeout(() => document.getElementById('np-name').focus(), 50);
+}
+
+function closeNewProjectModal() {
+  document.getElementById('new-project-modal').classList.remove('open');
+}
+
+async function confirmNewProject() {
+  const name = document.getElementById('np-name').value.trim() || 'Untitled Project';
+  const fps  = parseFloat(document.getElementById('np-fps').value) || 23.976;
+  closeNewProjectModal();
+
+  const res = await window.projectAPI.create(name, fps);
+  if (!res.success) {
+    alert('Failed to create project: ' + (res.error || 'unknown error'));
+    return;
+  }
+
+  // Exit any existing project mode before entering the new one
+  if (S.projectMode) exitProjectMode();
+  enterProjectMode(res.project, null);
+  setProjectDirty(true);
+}
+
+// Keydown handler for new-project modal
+document.addEventListener('keydown', (e) => {
+  const modal = document.getElementById('new-project-modal');
+  if (!modal?.classList.contains('open')) return;
+  if (e.key === 'Enter')  { e.preventDefault(); confirmNewProject(); }
+  if (e.key === 'Escape') closeNewProjectModal();
+});
 
 // ─────────────────────────────────────────────────────────────────────────────
 // WIRE UP NEW ACTIONS (extend handleActionClick)
@@ -1989,10 +2424,12 @@ function handleV3ActionClick(event) {
 
   const { action } = target.dataset;
   switch (action) {
-    case 'switch-script-scene': switchScriptScene(Number(target.dataset.sceneIndex)); break;
-    case 'load-script':         loadScript(); break;
-    case 'new-project':         newProject(); break;
-    case 'open-project':        openProject(); break;
+    case 'switch-script-scene':     switchScriptScene(Number(target.dataset.sceneIndex)); break;
+    case 'load-script':             loadScript(); break;
+    case 'new-project':             newProject(); break;
+    case 'open-project':            openProject(); break;
+    case 'close-new-project-modal': closeNewProjectModal(); break;
+    case 'confirm-new-project':     confirmNewProject(); break;
     case 'save-project':        saveProject(); break;
     case 'export-project-menu': openExportMenu(); break;
     case 'export-project':      openExportMenu(); break;
@@ -2001,12 +2438,15 @@ function handleV3ActionClick(event) {
     case 'export-scene-txt':    exportSceneTxt(); break;
     case 'export-single-pdf':   closeExportMenu(); doExport(); break;
     case 'close-export-menu':   closeExportMenu(); break;
-    case 'confirm-import':      confirmImport(); break;
-    case 'close-import-modal':  closeImportModal(); break;
+    case 'confirm-import':       confirmImport(); break;
+    case 'close-import-modal':   closeImportModal(); break;
+    case 'apply-reimport':       applyReimport(); break;
+    case 'close-reimport-modal': closeReimportModal(); break;
     case 'toggle-action-text':  toggleActionText(); break;
     case 'mark-complete':       markSceneComplete(); break;
-    case 'filter-status':       onSceneFilterStatus(target.dataset.status || ''); break;
-    case 'load-recent-project': loadRecentProject(target.dataset.filePath); break;
+    case 'filter-status':        onSceneFilterStatus(target.dataset.status || ''); break;
+    case 'clear-scene-filter':   clearSceneFilter(); break;
+    case 'load-recent-project':  loadRecentProject(target.dataset.filePath); break;
     default: break;
   }
 }

@@ -7,6 +7,10 @@ const util = require('util');
 const execFileAsync = util.promisify(execFile);
 
 // ── New v0.3.0 deps ───────────────────────────────────────────────────────────
+const projectStore  = require('./projectStore');
+const pdfExporter   = require('./pdfExporter');
+const csvExporter   = require('./csvExporter');
+const { framesToTimecode } = require('./timecode');
 let pdfParse;
 // Lazy-loaded to avoid startup cost; loaded on first use
 async function getStore() {
@@ -477,6 +481,7 @@ ipcMain.handle('script:parse-fountain', (_, text) => {
     const scenes   = [];
     let   sceneNum = 0;
     let   currentScene = null;
+    let   hasAnyExplicitNum = false;
 
     for (const token of (output.tokens || [])) {
       if (token.type === 'scene_heading') {
@@ -491,7 +496,9 @@ ipcMain.handle('script:parse-fountain', (_, text) => {
         const timeOfDay = headMatch && headMatch[3] ? headMatch[3].trim() : '';
 
         // Use explicit scene number if present, otherwise check production map, then auto-number
-        const explicitNum = token.scene_number || sceneNumMap[heading] || String(sceneNum);
+        const wasExplicit = token.scene_number || sceneNumMap[heading];
+        if (wasExplicit) hasAnyExplicitNum = true;
+        const explicitNum = wasExplicit || String(sceneNum);
 
         currentScene = {
           id:          'scene_' + String(explicitNum).padStart(3, '0'),
@@ -522,7 +529,11 @@ ipcMain.handle('script:parse-fountain', (_, text) => {
       }
     }
     if (currentScene) scenes.push(currentScene);
-    return { ok: true, scenes, total: scenes.length };
+    const warnings = [];
+    if (scenes.length > 0 && !hasAnyExplicitNum) {
+      warnings.push('Scene numbers not found — scenes have been auto-numbered');
+    }
+    return { ok: true, scenes, total: scenes.length, warnings };
   } catch (e) {
     return { ok: false, reason: e.message };
   }
@@ -645,7 +656,7 @@ Auto-number scenes if no explicit numbers are present. Return ONLY valid JSON.`;
     clearTimeout(timeoutId);
     const scenes = extractJSON(streamText, 'array');
     if (!scenes) return { ok: false, error: 'PARSE_ERROR' };
-    return { ok: true, scenes };
+    return { ok: true, scenes, warnings: ['Scenes detected via AI — review headings before confirming'] };
   } catch (e) {
     clearTimeout(timeoutId);
     if (e.name === 'AbortError') return { ok: false, code: 'TIMEOUT' };
@@ -730,6 +741,101 @@ ipcMain.handle('project:list-recent', async () => {
   return recent.filter(r => {
     try { return fs.existsSync(r.filePath); } catch (_) { return false; }
   });
+});
+
+ipcMain.handle('project:removeRecent', async (_, filePath) => {
+  try {
+    const safeFilePath = String(filePath || '').trim();
+    if (!safeFilePath) return { success: false, error: 'missing_path' };
+    await projectStore.removeRecentProject(safeFilePath);
+    return { success: true };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+// ── IPC: ProjectStore API (v0.3.0) ───────────────────────────────────────────
+// These handlers expose src/projectStore.js to the renderer via window.projectAPI.
+//
+// NOTE: project:save, project:load, and project:list-recent are already registered
+// above (inline handlers). window.projectAPI routes to those existing channels
+// rather than duplicating them here.
+
+ipcMain.handle('project:create', async (_, { projectName, fps } = {}) => {
+  try {
+    return { success: true, project: projectStore.createProject({ projectName, fps }) };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('project:createScene', async (_, { heading, index } = {}) => {
+  try {
+    return { success: true, scene: projectStore.createScene(heading, index) };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('project:updateScene', async (_, { projectData, sceneId, updates } = {}) => {
+  try {
+    return { success: true, project: projectStore.updateScene(projectData, sceneId, updates) };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('project:addRecent', async (_, { filePath, projectName } = {}) => {
+  try {
+    await projectStore.addRecentProject(filePath, projectName);
+    return { success: true };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+// ── IPC: File read ────────────────────────────────────────────────────────────
+// Reads a file at the given path and returns its contents.
+// For .pdf: extracts text via pdf-parse. For everything else: UTF-8 string.
+ipcMain.handle('file:read', async (_, filePath) => {
+  try {
+    const safePath = asTrimmedString(filePath, 2000);
+    if (!safePath) return { ok: false, reason: 'missing_path' };
+    if (!fs.existsSync(safePath)) return { ok: false, reason: 'not_found' };
+    const ext = path.extname(safePath).toLowerCase();
+    if (ext === '.pdf') {
+      const pdfP = await getPdfParse();
+      const buf  = fs.readFileSync(safePath);
+      const data = await pdfP(buf, { max: 0 });
+      const text = data.text || '';
+      const isScanned = text.replace(/\s/g, '').length < 50;
+      return { ok: true, format: 'pdf', text, pageCount: data.numpages, isScanned };
+    }
+    const text = fs.readFileSync(safePath, 'utf8');
+    return { ok: true, format: ext.slice(1) || 'text', text };
+  } catch (e) {
+    return { ok: false, reason: e.message };
+  }
+});
+
+// Separate from script:open-dialog (which also reads file content).
+// This handler returns only the selected file path so the caller controls
+// whether to read as Fountain text or pass to the PDF parser.
+ipcMain.handle('dialog:openScript', async () => {
+  try {
+    const { filePaths } = await dialog.showOpenDialog({
+      title: 'Open Script',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Screenplay', extensions: ['fountain', 'pdf'] },
+        { name: 'Fountain',   extensions: ['fountain'] },
+        { name: 'PDF',        extensions: ['pdf'] },
+      ],
+    });
+    return { success: true, filePath: filePaths?.[0] ?? null };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
 });
 
 // ── IPC: Export CSV (spotting log) ────────────────────────────────────────────
@@ -860,6 +966,107 @@ Return ONLY valid JSON. No preamble.`;
     if (e.name === 'AbortError') return { ok: false, code: 'TIMEOUT' };
     return { ok: false, reason: e.message };
   }
+});
+
+// ── IPC: Export CSV Spotting Log ──────────────────────────────────────────────
+
+ipcMain.handle('export:spottingLog', async (_, { project } = {}) => {
+  if (!project || !Array.isArray(project.scenes)) {
+    return { success: false, error: 'invalid_project' };
+  }
+  const safeName = sanitizeFilename(project.projectName, 'soundmap', '') + ' — Spotting Log.csv';
+  const { filePath } = await dialog.showSaveDialog({
+    title:       'Export Spotting Log as CSV',
+    defaultPath: path.join(os.homedir(), 'Desktop', safeName),
+    filters:     [{ name: 'CSV', extensions: ['csv'] }],
+  });
+  if (!filePath) return { success: false, cancelled: true };
+
+  const csv = csvExporter.exportSpottingLog(project);
+  fs.writeFileSync(filePath, csv, 'utf8');
+  shell.openPath(path.dirname(filePath));
+  return { success: true, path: filePath };
+});
+
+// ── IPC: Export Per-Scene TXT Briefs ─────────────────────────────────────────
+
+ipcMain.handle('export:sceneTxt', async (_, { project } = {}) => {
+  if (!project || !Array.isArray(project.scenes)) {
+    return { success: false, error: 'invalid_project' };
+  }
+  const { filePaths } = await dialog.showOpenDialog({
+    title:      'Choose Folder for Scene TXT Export',
+    properties: ['openDirectory', 'createDirectory'],
+    buttonLabel: 'Export Here',
+  });
+  if (!filePaths?.length) return { success: false, cancelled: true };
+
+  const folderPath = filePaths[0];
+  const scenes = (project.scenes || []).filter(sc => sc.status === 'complete' && sc.brief);
+  let count = 0;
+
+  for (const sc of scenes) {
+    const safeLoc = (sc.location || 'UNKNOWN')
+      .replace(/[^a-zA-Z0-9 _-]/g, '')
+      .replace(/\s+/g, '_');
+    const filename = `Scene_${sc.sceneNumber || '?'}_${safeLoc || 'UNKNOWN'}.txt`;
+
+    const fr  = sc.frameRange || {};
+    const fps = fr.fps != null ? Number(fr.fps) : null;
+    const tcLines = [];
+    if (fr.start != null && fr.end != null && fps) {
+      const tcIn  = framesToTimecode(fr.start, fps);
+      const tcOut = framesToTimecode(fr.end, fps);
+      tcLines.push(`FRAMES ${fr.start}–${fr.end}  ·  TC ${tcIn} → ${tcOut}  ·  ${fps} fps`);
+    }
+
+    const r = sc.brief;
+    const layerLines = (r.layers || []).flatMap(l => [
+      `[${l.category}] ${l.label}`,
+      `  ${l.description || ''}`,
+      l.timing  ? `  Timing:   ${l.timing}`   : '',
+      l.priority ? `  Priority: ${l.priority}` : '',
+      '',
+    ]).filter(ln => ln !== undefined);
+
+    const lines = [
+      `SCENE ${sc.sceneNumber} — ${sc.heading}`,
+      ...tcLines,
+      '='.repeat(60),
+      '',
+      r.scene_summary  || '',
+      r.emotional_tone ? `Tone: ${r.emotional_tone}` : '',
+      '',
+      ...layerLines,
+      ...(r.editorial_notes ? ['EDITORIAL NOTES', r.editorial_notes, ''] : []),
+      ...(sc.notes ? ['NOTES', sc.notes] : []),
+    ].filter(ln => ln !== undefined);
+
+    fs.writeFileSync(path.join(folderPath, filename), lines.join('\n'), 'utf8');
+    count++;
+  }
+
+  shell.openPath(folderPath);
+  return { success: true, count, folderPath };
+});
+
+// ── IPC: Export PDF Brief Report ──────────────────────────────────────────────
+
+ipcMain.handle('export:briefReport', async (_, { project } = {}) => {
+  if (!project || !Array.isArray(project.scenes)) {
+    return { success: false, error: 'invalid_project' };
+  }
+  const safeName  = sanitizeFilename(project.projectName, 'soundmap-brief', '') + ' — Sound Brief.pdf';
+  const { filePath } = await dialog.showSaveDialog({
+    title:       'Export Sound Brief Report',
+    defaultPath: path.join(os.homedir(), 'Desktop', safeName),
+    filters:     [{ name: 'PDF Document', extensions: ['pdf'] }],
+  });
+  if (!filePath) return { success: false, cancelled: true };
+
+  const result = await pdfExporter.exportBriefReport(project, filePath);
+  if (result.success) shell.openPath(filePath);
+  return result;
 });
 
 // ── Window ────────────────────────────────────────────────────────────────────

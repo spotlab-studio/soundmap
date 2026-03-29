@@ -50,3 +50,60 @@ contextBridge.exposeInMainWorld('soundmap', {
   // Scene enrichment (v0.3.0)
   enrichScene: (payload) => ipcRenderer.invoke('scene:enrich', payload),
 });
+
+// ── ProjectStore API (v0.3.0) ─────────────────────────────────────────────────
+// Exposes src/projectStore.js to the renderer as window.projectAPI.
+//
+// save / load / getRecent route to existing inline handlers already registered
+// in main.js (project:save, project:load, project:list-recent). The channel
+// names and call signatures are adapted here so the renderer always uses this
+// one object regardless of which side owns the implementation.
+contextBridge.exposeInMainWorld('projectAPI', {
+  // Pure data — returns new project object
+  create: (projectName, fps) =>                        // TODO: wire to UI
+    ipcRenderer.invoke('project:create', { projectName, fps }),
+
+  // File I/O — routes to existing inline handlers
+  save: (projectData, filePath) =>                     // TODO: wire to UI
+    ipcRenderer.invoke('project:save', { filePath, project: projectData }),
+
+  load: (filePath) =>                                  // TODO: wire to UI
+    ipcRenderer.invoke('project:load', filePath),
+
+  // Scene helpers
+  createScene: (heading, index) =>                     // TODO: wire to UI
+    ipcRenderer.invoke('project:createScene', { heading, index }),
+
+  updateScene: (projectData, sceneId, updates) =>      // TODO: wire to UI
+    ipcRenderer.invoke('project:updateScene', { projectData, sceneId, updates }),
+
+  // Recent projects — routes to existing inline handler
+  getRecent: () =>
+    ipcRenderer.invoke('project:list-recent'),
+
+  addRecent: (filePath, projectName) =>
+    ipcRenderer.invoke('project:addRecent', { filePath, projectName }),
+
+  removeRecent: (filePath) =>
+    ipcRenderer.invoke('project:removeRecent', filePath),
+
+  // File picker — returns { success, filePath } without reading file content
+  openScriptDialog: () =>
+    ipcRenderer.invoke('dialog:openScript'),
+
+  // Read a file at the given path (fountain → text, pdf → { text, isScanned })
+  readFile: (filePath) =>
+    ipcRenderer.invoke('file:read', filePath),
+
+  // Export PDF brief report (v0.3.0)
+  exportBriefReport: (project) =>
+    ipcRenderer.invoke('export:briefReport', { project }),
+
+  // Export CSV spotting log (v0.3.0)
+  exportSpottingLog: (project) =>
+    ipcRenderer.invoke('export:spottingLog', { project }),
+
+  // Export per-scene TXT briefs (v0.3.0)
+  exportSceneTxt: (project) =>
+    ipcRenderer.invoke('export:sceneTxt', { project }),
+});

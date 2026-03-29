@@ -576,6 +576,13 @@ select { font-size: 0.75rem; }
 }
 #action-text-content.open { display: block; }
 
+/* ── New Project modal ── */
+#new-project-modal {
+  position: fixed; inset: 0; background: var(--overlay);
+  z-index: 200; display: none; align-items: center; justify-content: center;
+}
+#new-project-modal.open { display: flex; }
+
 /* Mark complete button */
 #mark-complete-btn {
   display: none; width: 100%; padding: 8px;
@@ -630,6 +637,34 @@ select { font-size: 0.75rem; }
   display: flex; gap: 8px; flex-shrink: 0;
 }
 
+/* ── Re-import modal ── */
+#reimport-modal {
+  position: fixed; inset: 0; background: var(--overlay);
+  z-index: 200; display: none; align-items: center; justify-content: center;
+}
+#reimport-modal.open { display: flex; }
+/* Diff-row highlight colours — subtle tints on top of the base ip-scene-row style */
+.ip-scene-row.added   { background: rgba(20, 60, 20, 0.4) !important; }
+.ip-scene-row.removed { background: rgba(60, 15, 15, 0.4) !important; }
+.ip-scene-row.updated { background: rgba(55, 45, 5, 0.4)  !important; }
+.ip-diff-badge {
+  font-size: 0.44rem; letter-spacing: 1px; padding: 1px 5px; border-radius: 2px;
+  font-family: var(--font-mono); flex-shrink: 0;
+}
+.ip-diff-badge.added   { background: #0f2a0f; color: #4dbb4d; border: 1px solid #1e4a1e; }
+.ip-diff-badge.removed { background: #2a0f0f; color: #bb4d4d; border: 1px solid #4a1e1e; }
+.ip-diff-badge.updated { background: #2a2000; color: #ccaa33; border: 1px solid #4a3800; }
+/* Removed scene cards in the scene list */
+.scene-card.removed {
+  opacity: 0.45; pointer-events: none;
+}
+.scene-card.removed .sc-loc { text-decoration: line-through; }
+.sc-badge-removed {
+  font-size: 0.44rem; letter-spacing: 1px; padding: 1px 5px; border-radius: 2px;
+  background: #2a0f0f; color: #bb4d4d; border: 1px solid #4a1e1e;
+  font-family: var(--font-mono); flex-shrink: 0; align-self: flex-start; margin-top: 2px;
+}
+
 /* ── Recent projects panel (shown in sessions modal when in project mode) ── */
 .recent-project-item {
   display: flex; align-items: center; gap: 10px; padding: 9px 11px;
@@ -671,6 +706,7 @@ select { font-size: 0.75rem; }
   </div>
   <div class="spacer"></div>
   <div id="unsaved-dot" title="Unsaved changes"></div>
+  <span id="save-indicator" style="display:none;font-size:0.46rem;letter-spacing:1px;color:#44bb44;font-family:var(--font-mono)">SAVED</span>
   <button class="tb-btn" id="new-project-btn" data-action="new-project" title="New project" style="display:none">+ NEW</button>
   <button class="tb-btn" id="open-project-btn" data-action="open-project" title="Open project" style="display:none">↑ OPEN</button>
   <button class="tb-btn" id="save-project-btn" data-action="save-project" title="Save project (⌘S)" style="display:none">↓ SAVE</button>
@@ -679,6 +715,8 @@ select { font-size: 0.75rem; }
   <button class="tb-btn" id="load-btn" data-action="open-sessions" title="Load session">↑ LOAD</button>
   <button class="tb-btn" id="export-btn" data-action="export" title="Export PDF + audio" style="display:none">⬇ EXPORT</button>
   <button class="tb-btn" id="export-project-btn" data-action="export-project" title="Export all…" style="display:none">⬇ EXPORT</button>
+  <button class="tb-btn" id="export-csv-btn" data-action="export-csv" title="Export spotting log as CSV" style="display:none">⬇ CSV</button>
+  <button class="tb-btn" id="export-txt-btn" data-action="export-scene-txt" title="Export scene briefs as TXT" style="display:none">⬇ TXT</button>
   <span class="t-divider"></span>
   <button class="tb-btn" id="theme-btn" data-action="toggle-theme" title="Toggle theme">◐</button>
   <button class="tb-btn needs-keys" id="settings-btn" data-action="open-settings">⚙</button>
@@ -696,7 +734,10 @@ select { font-size: 0.75rem; }
   <!-- Scene list (v0.3.0 — hidden until project loaded) -->
   <div id="scene-list-pane">
     <div id="scene-list-header">
-      <input id="scene-list-search" type="text" placeholder="⌕  FILTER SCENES..." data-action="filter-scenes">
+      <div style="position:relative;display:flex">
+        <input id="scene-list-search" type="text" placeholder="⌕  FILTER SCENES..." data-action="filter-scenes" style="flex:1">
+        <button id="scene-search-clear" data-action="clear-scene-filter" title="Clear filter" style="display:none;position:absolute;right:5px;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--muted);cursor:pointer;font-size:0.6rem;padding:0 3px;line-height:1">✕</button>
+      </div>
       <div id="scene-list-filters">
         <button class="sl-filter-btn active" data-action="filter-status" data-status="">ALL</button>
         <button class="sl-filter-btn" data-action="filter-status" data-status="not_started">PENDING</button>
@@ -803,8 +844,21 @@ select { font-size: 0.75rem; }
   <!-- Right: Results -->
   <div id="results-pane">
     <div id="empty-state">
-      <div class="big">SOUNDMAP</div>
-      <div class="small">ENTER A SCENE TO BEGIN</div>
+      <!-- Home: shown when no project is loaded -->
+      <div id="empty-home" style="display:flex;flex-direction:column;align-items:center;gap:10px">
+        <div class="big">SOUNDMAP</div>
+        <div class="small">SOUND DESIGN BRIEF GENERATOR</div>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <button class="btn-generate" style="width:auto;padding:9px 22px" data-action="new-project">+ NEW PROJECT</button>
+          <button class="btn-generate secondary" style="width:auto;padding:9px 22px" data-action="open-project">↑ OPEN PROJECT</button>
+        </div>
+        <div class="small" style="margin-top:2px;font-size:0.48rem">or <span style="color:var(--accent-text);cursor:pointer;text-decoration:underline;text-underline-offset:2px" data-action="load-script">import a screenplay directly</span></div>
+        <div id="recent-projects-list" style="width:100%;max-width:320px;margin-top:12px"></div>
+      </div>
+      <!-- Workspace: shown when project is loaded but current scene has no brief -->
+      <div id="empty-workspace" style="display:none;flex-direction:column;align-items:center;gap:10px">
+        <div class="small">SELECT A SCENE TO GENERATE A BRIEF</div>
+      </div>
     </div>
 
     <div id="analyzing-state" style="display:none">
@@ -895,6 +949,22 @@ select { font-size: 0.75rem; }
   </div>
 </div>
 
+<!-- Re-import Review Modal (v0.3.0) — script revised into existing project -->
+<div id="reimport-modal">
+  <div class="import-panel" style="width:600px">
+    <div class="ip-hd">
+      <span class="ip-title">SCRIPT REVISED</span>
+      <button class="modal-x" data-action="close-reimport-modal">✕</button>
+    </div>
+    <div class="ip-sub" id="reimport-modal-sub"></div>
+    <div class="ip-scene-list" id="reimport-scene-list"></div>
+    <div class="ip-actions">
+      <button class="btn-save" data-action="apply-reimport">APPLY CHANGES</button>
+      <button class="btn-cancel" data-action="close-reimport-modal">CANCEL</button>
+    </div>
+  </div>
+</div>
+
 <!-- Export Menu Modal (v0.3.0) -->
 <div id="export-menu-modal">
   <div class="modal" style="width:320px">
@@ -909,6 +979,32 @@ select { font-size: 0.75rem; }
       <button class="btn-generate secondary" data-action="export-single-pdf">CURRENT SCENE PDF</button>
     </div>
     <button class="btn-cancel" data-action="close-export-menu" style="width:100%">CLOSE</button>
+  </div>
+</div>
+
+<!-- New Project Modal (v0.3.0) -->
+<div id="new-project-modal">
+  <div class="modal">
+    <div class="modal-hd">
+      <span class="modal-title">NEW PROJECT</span>
+      <button class="modal-x" data-action="close-new-project-modal">✕</button>
+    </div>
+    <div class="mfield">
+      <label class="mlabel">PROJECT NAME</label>
+      <input type="text" id="np-name" placeholder="Untitled Project">
+    </div>
+    <div class="mfield" style="margin-bottom:20px">
+      <label class="mlabel">DEFAULT FPS</label>
+      <select id="np-fps">
+        <option value="23.976">23.976</option>
+        <option value="25">25</option>
+        <option value="29.97">29.97</option>
+      </select>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-save" data-action="confirm-new-project">CREATE PROJECT</button>
+      <button class="btn-cancel" data-action="close-new-project-modal">CANCEL</button>
+    </div>
   </div>
 </div>
 
