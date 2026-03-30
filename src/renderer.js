@@ -1748,19 +1748,131 @@ function showImportModal(filename, scenes, warnings) {
     warnEl.style.display = 'none';
   }
 
-  const list = document.getElementById('import-scene-list');
+  // showScannedPDFWarning renders into import-scene-list — clearing it covers any error state
+
+  document.getElementById('import-confirm-btn').style.display = '';
+  renderImportSceneList();
+  document.getElementById('import-modal').classList.add('open');
+}
+
+function renderImportSceneList() {
+  const scenes = S.pendingImport?.scenes || [];
+  const list   = document.getElementById('import-scene-list');
   list.replaceChildren();
-  scenes.forEach(s => {
+
+  scenes.forEach((s, idx) => {
     const row = document.createElement('div');
     row.className = 'ip-scene-row';
-    const num  = document.createElement('span'); num.className = 'ip-scene-num'; num.textContent = s.sceneNumber;
-    const head = document.createElement('span'); head.className = 'ip-scene-head'; head.textContent = s.heading;
-    const ie   = document.createElement('span'); ie.className   = 'ip-scene-ie';  ie.textContent   = s.intExt || '—';
-    row.append(num, head, ie);
+
+    const num = document.createElement('span');
+    num.className = 'ip-scene-num';
+    num.textContent = idx + 1;
+
+    const head = document.createElement('span');
+    head.className = 'ip-scene-head';
+    head.textContent = s.heading;
+    head.title = 'Click to edit';
+    head.style.cursor = 'text';
+    head.addEventListener('click', () => startImportHeadingEdit(head, s));
+
+    const ie = document.createElement('span');
+    ie.className = 'ip-scene-ie';
+    ie.textContent = s.intExt || '—';
+
+    const actions = document.createElement('div');
+    actions.className = 'ip-row-actions';
+
+    if (idx < scenes.length - 1) {
+      const mergeBtn = document.createElement('button');
+      mergeBtn.className = 'ip-row-btn';
+      mergeBtn.textContent = '↓ MERGE';
+      mergeBtn.title = 'Merge with next scene';
+      mergeBtn.addEventListener('click', () => importMergeWithNext(idx));
+      actions.appendChild(mergeBtn);
+    }
+
+    const insertBtn = document.createElement('button');
+    insertBtn.className = 'ip-row-btn';
+    insertBtn.textContent = '+ INSERT';
+    insertBtn.title = 'Insert a blank scene after this one';
+    insertBtn.addEventListener('click', () => importInsertAfter(idx));
+    actions.appendChild(insertBtn);
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'ip-row-btn danger';
+    delBtn.textContent = '×';
+    delBtn.title = 'Remove from import';
+    delBtn.addEventListener('click', () => importDeleteScene(idx));
+    actions.appendChild(delBtn);
+
+    row.append(num, head, ie, actions);
     list.appendChild(row);
   });
 
-  document.getElementById('import-modal').classList.add('open');
+  // Keep sub count in sync after mutations
+  const sub2 = document.getElementById('import-modal-sub');
+  if (sub2) {
+    const filename = S.pendingImport?.filename || '';
+    sub2.textContent = `${scenes.length} scene${scenes.length !== 1 ? 's' : ''} detected${filename ? ' in ' + filename : ''}`;
+  }
+}
+
+function startImportHeadingEdit(headSpan, sceneObj) {
+  const input = document.createElement('input');
+  input.className = 'ip-head-edit';
+  input.value = sceneObj.heading;
+  headSpan.replaceWith(input);
+  input.focus();
+  input.select();
+  const commit = () => {
+    const val = input.value.trim().toUpperCase();
+    if (val) sceneObj.heading = val;
+    renderImportSceneList();
+  };
+  input.addEventListener('blur', commit);
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter')  input.blur();
+    if (e.key === 'Escape') { renderImportSceneList(); } // cancel
+  });
+}
+
+function importMergeWithNext(idx) {
+  const scenes = S.pendingImport?.scenes;
+  if (!scenes || idx >= scenes.length - 1) return;
+  const a = scenes[idx];
+  const b = scenes[idx + 1];
+  a.actionText = [a.actionText, b.actionText].filter(Boolean).join('\n\n');
+  scenes.splice(idx + 1, 1);
+  renderImportSceneList();
+}
+
+function importInsertAfter(idx) {
+  const scenes = S.pendingImport?.scenes;
+  if (!scenes) return;
+  scenes.splice(idx + 1, 0, {
+    id:          'scene_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+    sceneNumber: '',
+    heading:     'NEW SCENE',
+    intExt:      '',
+    location:    '',
+    timeOfDay:   '',
+    actionText:  '',
+    pageRange:   '',
+    status:      'not_started',
+    soundscapeTags: [],
+    brief:       null,
+    notes:       '',
+    createdAt:   null,
+    completedAt: null,
+  });
+  renderImportSceneList();
+}
+
+function importDeleteScene(idx) {
+  const scenes = S.pendingImport?.scenes;
+  if (!scenes) return;
+  scenes.splice(idx, 1);
+  renderImportSceneList();
 }
 
 function closeImportModal() {
@@ -2487,7 +2599,18 @@ async function exportSceneTxt() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function showScannedPDFWarning() {
-  alert('This PDF appears to be scanned or image-only and cannot be read. Please use a text-based PDF or export a Fountain file from your screenwriting app.');
+  document.getElementById('import-modal-sub').textContent = 'This file cannot be imported';
+  document.getElementById('import-modal-warning').style.display = 'none';
+  document.getElementById('import-confirm-btn').style.display = 'none';
+
+  const list = document.getElementById('import-scene-list');
+  list.replaceChildren();
+  const msg = document.createElement('div');
+  msg.className = 'ip-error-msg';
+  msg.textContent = 'This PDF appears to be scanned or image-only — text extraction failed.\n\nPlease use a text-based PDF, or export a Fountain file from your screenwriting app (Highland, Fade In, or Final Draft).';
+  list.appendChild(msg);
+
+  document.getElementById('import-modal').classList.add('open');
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

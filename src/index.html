@@ -8,29 +8,29 @@
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 /* ── Theme variables ── */
-/* Spotlab brand palette (shared with SFXScout) */
+/* Spotlab brand palette (shared with SFXScout) — confirmed at spotlab.studio/sfxscout */
 :root, [data-theme="dark"] {
-  --bg:          #0B1926;
-  --bg2:         #0F2233;
-  --bg3:         #14293f;
-  --bg4:         #1a3350;
-  --border:      #1e3048;
-  --border2:     #253d5c;
+  --bg:          #0d1117;
+  --bg2:         #12171d;
+  --bg3:         #181c22;
+  --bg4:         #1f252e;
+  --border:      #21262d;
+  --border2:     #2d333b;
   --text:        #eceff4;
   --text2:       #d6dbe3;
   --text3:       #CBD5E1;
   --muted:       #94A3B8;
   --dim:         #64748B;
-  --dimmer:      #334155;
-  --dimmest:     #1e2e3d;
+  --dimmer:      #2d333b;
+  --dimmest:     #1c2129;
   --label:       #94A3B8;
   --btn-bg:      #e0e0e0;
   --btn-fg:      #000;
   --overlay:     rgba(0,0,0,0.88);
-  --modal-bg:    #0a1520;
-  --accent:      #00D4E8;
-  --accent-dim:  rgba(0,212,232,0.12);
-  --accent-text: #00b8c8;
+  --modal-bg:    #12171d;
+  --accent:      #00fdfe;
+  --accent-dim:  rgba(0,253,254,0.12);
+  --accent-text: #00d8d9;
   --radius:      12px;
   --radius-sm:   8px;
   --zoom:        1;
@@ -651,6 +651,25 @@ select { font-size: 0.75rem; }
   padding: 14px 20px; border-top: 1px solid var(--border);
   display: flex; gap: 8px; flex-shrink: 0;
 }
+.ip-row-actions { display: flex; gap: 3px; flex-shrink: 0; margin-left: auto; }
+.ip-row-btn {
+  font-size: 0.4rem; letter-spacing: 0.8px; padding: 2px 6px; border-radius: 2px;
+  border: 1px solid var(--border2); background: none; color: var(--dim);
+  cursor: pointer; font-family: var(--font-mono); white-space: nowrap;
+}
+.ip-row-btn:hover { color: var(--text2); border-color: var(--muted); }
+.ip-row-btn.danger { }
+.ip-row-btn.danger:hover { color: #cc4444; border-color: #4a1e1e; background: #1a0a0a; }
+.ip-head-edit {
+  flex: 1; background: var(--bg4); border: 1px solid var(--accent);
+  border-radius: 2px; color: var(--text2); font-family: var(--font-ui);
+  font-size: 0.64rem; padding: 1px 5px; outline: none;
+}
+.ip-error-msg {
+  margin: 16px 20px; padding: 12px 16px; background: #1a0808;
+  border: 1px solid #4a1e1e; border-radius: 3px;
+  font-size: 0.6rem; color: #cc6666; font-family: var(--font-mono); line-height: 1.7;
+}
 
 /* ── Re-import modal ── */
 #reimport-modal {
@@ -976,7 +995,7 @@ select { font-size: 0.75rem; }
     <div class="ip-warning" id="import-modal-warning" style="display:none"></div>
     <div class="ip-scene-list" id="import-scene-list"></div>
     <div class="ip-actions">
-      <button class="btn-save" data-action="confirm-import">CONFIRM IMPORT</button>
+      <button id="import-confirm-btn" class="btn-save" data-action="confirm-import">CONFIRM IMPORT</button>
       <button class="btn-cancel" data-action="close-import-modal">CANCEL</button>
     </div>
   </div>

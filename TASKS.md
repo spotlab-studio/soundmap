@@ -46,6 +46,9 @@
 
 ### 🟡 Medium Lift (completed 2026-03-30)
 
+- [x] **Spotlab brand colours applied** - Dark palette updated to spec: `--bg #0d1117`, `--bg2 #12171d`, `--bg3 #181c22`, `--accent #00fdfe`. All derived variables (borders, dimmer, modal-bg) adjusted to match neutral dark stack.
+- [x] **Scanned PDF: alert → modal** - `showScannedPDFWarning()` now opens the import modal with a styled `.ip-error-msg` block and hides the Confirm button. No more `alert()`.
+- [x] **Import modal merge/split/edit** - Each scene row in the import modal has: inline editable heading (click to edit), ↓ MERGE with next, + INSERT blank scene after, × DELETE. `renderImportSceneList()` mutates `S.pendingImport.scenes` in place so `confirmImport()` picks up all changes.
 - [x] **Replace magic numbers with named constants** - `EL_DURATION_MIN` / `EL_DURATION_MAX`, `AUTOSAVE_DEBOUNCE_MS`, `SFXSCOUT_TIMEOUT_MS`, `CLAUDE_MAX_TOKENS` added to `main.js` and `renderer.js`. All call sites updated.
 - [x] **Add JSDoc to complex functions** - `parseFrameRange`, `buildBriefHTML`, `runEnrichmentQueue` in `renderer.js` now documented with params, return values, and side-effect notes.
 - [x] **Enrichment progress indicators per scene** - "ENRICHING…" badge shown while queue processes each scene; "RETRY" button appears on failure. `retryEnrichScene()` clears state and re-triggers queue. Double-queue guard via `sc.enriching` check.
