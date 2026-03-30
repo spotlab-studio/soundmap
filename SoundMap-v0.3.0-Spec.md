@@ -242,9 +242,9 @@ At any point, the user can export:
 - [ ] PDF export (brief report)
 - [ ] CSV spotting log export
 - [ ] Per-scene TXT export
-- [ ] Review & Confirm modal on import
-- [ ] Merge/split scene tools
-- [ ] Scanned PDF warning
+- [x] Review & Confirm modal on import
+- [x] Merge/split scene tools (merge ↓, insert +, remove × per row; inline heading edit)
+- [x] Scanned PDF warning (in-modal error state, Confirm button hidden)
 
 ---
 
@@ -272,7 +272,7 @@ All are lightweight and npm-installable. No breaking changes to existing Electro
 
 ## 13. Branding & Visual Design
 
-### Colour Scheme Update
+### Colour Scheme Update ✓ DONE
 SoundMap's UI should be updated to align with SFXScout and the broader Spotlab brand, as the two apps are designed as a paired suite.
 
 **Confirmed CSS variables (from spotlab.studio/sfxscout):**
