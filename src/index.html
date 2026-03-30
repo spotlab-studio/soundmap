@@ -419,6 +419,21 @@ select { font-size: 0.75rem; }
   border-radius: 3px; font-family: var(--font-mono); font-size: 0.54rem; letter-spacing: 1px; cursor: pointer;
 }
 .modal-note { margin-top: 12px; font-size: 0.56rem; color: var(--muted); line-height: 1.6; }
+.key-input-wrap { position: relative; display: flex; align-items: center; }
+.key-input-wrap input { padding-right: 30px; }
+.key-vis-btn {
+  position: absolute; right: 8px; background: none; border: none; cursor: pointer;
+  color: var(--dim); font-size: 0.75rem; padding: 0; line-height: 1; user-select: none;
+}
+.key-vis-btn:hover { color: var(--muted); }
+.key-status {
+  display: inline-block; font-size: 0.46rem; letter-spacing: 1px; padding: 1px 5px;
+  border-radius: 2px; font-family: var(--font-mono); margin-left: 6px; vertical-align: middle;
+}
+.key-status.valid   { background: #0a2010; color: #44bb44; border: 1px solid #1e4422; }
+.key-status.invalid { background: #2a0f0f; color: #bb4444; border: 1px solid #4a1e1e; }
+[data-theme="light"] .key-status.valid   { background: #eeffee; color: #228822; border-color: #90d090; }
+[data-theme="light"] .key-status.invalid { background: #ffeeee; color: #cc2222; border-color: #d09090; }
 
 /* ── Sessions modal ── */
 #sessions-modal {
@@ -664,6 +679,18 @@ select { font-size: 0.75rem; }
   background: #2a0f0f; color: #bb4d4d; border: 1px solid #4a1e1e;
   font-family: var(--font-mono); flex-shrink: 0; align-self: flex-start; margin-top: 2px;
 }
+.sc-badge-enriching {
+  font-size: 0.44rem; letter-spacing: 1px; padding: 1px 5px; border-radius: 2px;
+  background: #0f1f2a; color: #33aacc; border: 1px solid #1e3d4a;
+  font-family: var(--font-mono); flex-shrink: 0; align-self: flex-start; margin-top: 2px;
+}
+.sc-badge-failed {
+  font-size: 0.44rem; letter-spacing: 1px; padding: 1px 5px; border-radius: 2px;
+  background: #2a1a0f; color: #cc8833; border: 1px solid #4a3010;
+  font-family: var(--font-mono); flex-shrink: 0; align-self: flex-start; margin-top: 2px;
+  cursor: pointer;
+}
+.sc-badge-failed:hover { opacity: 0.8; }
 
 /* ── Recent projects panel (shown in sessions modal when in project mode) ── */
 .recent-project-item {
@@ -904,13 +931,19 @@ select { font-size: 0.75rem; }
       <button class="modal-x" data-action="close-settings">✕</button>
     </div>
     <div class="mfield">
-      <label class="mlabel">ANTHROPIC</label>
-      <input type="password" id="k-claude" placeholder="sk-ant-...">
+      <label class="mlabel">ANTHROPIC <span id="k-claude-status" class="key-status" style="display:none"></span></label>
+      <div class="key-input-wrap">
+        <input type="password" id="k-claude" placeholder="sk-ant-...">
+        <button class="key-vis-btn" data-action="toggle-key-vis" data-target="k-claude" tabindex="-1">👁</button>
+      </div>
       <div class="mhint" data-action="open-url" data-url="https://console.anthropic.com">console.anthropic.com → API Keys ↗</div>
     </div>
     <div class="mfield">
-      <label class="mlabel">ELEVENLABS</label>
-      <input type="password" id="k-el" placeholder="sk_...">
+      <label class="mlabel">ELEVENLABS <span id="k-el-status" class="key-status" style="display:none"></span></label>
+      <div class="key-input-wrap">
+        <input type="password" id="k-el" placeholder="sk_...">
+        <button class="key-vis-btn" data-action="toggle-key-vis" data-target="k-el" tabindex="-1">👁</button>
+      </div>
       <div class="mhint" data-action="open-url" data-url="https://elevenlabs.io">elevenlabs.io → Profile → API Keys ↗</div>
     </div>
     <div class="modal-actions">

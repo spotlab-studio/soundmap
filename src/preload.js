@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('soundmap', {
   // Keys
   getKeyStatus:    ()                  => ipcRenderer.invoke('keys:status'),
   saveKeys:        (keys)              => ipcRenderer.invoke('keys:save', keys),
+  validateKeys:    (keys)              => ipcRenderer.invoke('keys:validate', keys),
   openExternal:    (url)               => ipcRenderer.invoke('open-external', url),
   onAnalyzeStream: (callback)          => {
     ipcRenderer.removeAllListeners('anthropic:stream');

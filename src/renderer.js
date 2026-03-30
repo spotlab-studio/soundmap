@@ -1,6 +1,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // CONSTANTS
 // ─────────────────────────────────────────────────────────────────────────────
+const EL_DURATION_MIN    = 0.5;
+const EL_DURATION_MAX    = 22;
+const AUTOSAVE_DEBOUNCE_MS = 2000;
+
 const CAT = {
   BG:    { bg:'#0f1f0f', border:'#1e3d1e', text:'#4dff4d', bgL:'#f0fff0', borderL:'#90d090', textL:'#228822' },
   AMB:   { bg:'#0f0f1f', border:'#1e1e3d', text:'#4d4dff', bgL:'#f0f0ff', borderL:'#9090e0', textL:'#2222cc' },
@@ -172,6 +176,16 @@ function handleActionClick(event) {
     case 'add-layer': addLayer(); break;
     case 'open-url': openUrl(target.dataset.url); break;
     case 'save-keys': saveKeys(); break;
+    case 'toggle-key-vis': {
+      const inp = document.getElementById(target.dataset.target);
+      if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
+      break;
+    }
+    case 'retry-enrich-scene': {
+      event.stopPropagation();
+      retryEnrichScene(target.dataset.sceneId);
+      break;
+    }
     case 'close-sessions': closeSessions(); break;
     case 'close-name-modal': closeNameModal(); break;
     case 'do-save-session': doSaveSession(); break;
@@ -251,6 +265,10 @@ function isDark() { return document.documentElement.getAttribute('data-theme') =
 // ─────────────────────────────────────────────────────────────────────────────
 // SETTINGS
 // ─────────────────────────────────────────────────────────────────────────────
+// Last-known validity for each key — null = untested, true = valid, false = invalid.
+// Not persisted; reset on each app launch.
+const keyValidity = { anthropic: null, elevenlabs: null };
+
 function openSettings() {
   const claude = document.getElementById('k-claude');
   const el     = document.getElementById('k-el');
@@ -258,16 +276,38 @@ function openSettings() {
   el.value     = '';
   claude.placeholder = S.keyStatus.claude ? 'saved key (enter new to replace)' : 'sk-ant-...';
   el.placeholder     = S.keyStatus.el     ? 'saved key (enter new to replace)' : 'sk_...';
+  // Reset visibility toggles to password mode
+  claude.type = 'password';
+  el.type     = 'password';
+  updateKeyStatusBadges();
   document.getElementById('settings-modal').classList.add('open');
 }
 function closeSettings() { document.getElementById('settings-modal').classList.remove('open'); }
 async function saveKeys() {
-  S.keyStatus = await window.soundmap.saveKeys({
-    claude: document.getElementById('k-claude').value.trim(),
-    el:     document.getElementById('k-el').value.trim(),
-  });
+  const claudeVal = document.getElementById('k-claude').value.trim();
+  const elVal     = document.getElementById('k-el').value.trim();
+  S.keyStatus = await window.soundmap.saveKeys({ claude: claudeVal, el: elVal });
   closeSettings();
   updateBadges();
+  // Validate the keys that were just entered (non-empty = new key being set)
+  if (claudeVal || elVal) {
+    window.soundmap.validateKeys({ claude: claudeVal, el: elVal }).then(v => {
+      if (claudeVal) keyValidity.anthropic  = v.anthropic;
+      if (elVal)     keyValidity.elevenlabs = v.elevenlabs;
+    }).catch(() => {});
+  }
+}
+function updateKeyStatusBadges() {
+  const show = (id, validity) => {
+    const badge = document.getElementById(id);
+    if (!badge) return;
+    if (validity === null) { badge.style.display = 'none'; return; }
+    badge.style.display = '';
+    badge.className = 'key-status ' + (validity ? 'valid' : 'invalid');
+    badge.textContent = validity ? '✓ VALID' : '✕ INVALID';
+  };
+  show('k-claude-status', keyValidity.anthropic);
+  show('k-el-status',     keyValidity.elevenlabs);
 }
 function updateBadges() {
   const set = (id, cls, label) => {
@@ -316,6 +356,22 @@ function splitRange(rangeStr) {
   return match ? [match[1], match[2]] : null;
 }
 
+/**
+ * Parses a frame range string into structured frame/timecode data.
+ *
+ * Accepts either bare frame numbers ("1001–2000") or SMPTE timecode strings
+ * ("01:00:00:00–01:00:30:00"). When a timecode separator is present, the
+ * drop-frame flag is inferred from the separator character (';' = drop-frame)
+ * and overrides the hint in rateOrValue.
+ *
+ * @param {string}        rangeStr    - Range string separated by any dash variant.
+ * @param {string|Object} rateOrValue - Frame rate hint: a label string ("24", "29.97")
+ *                                      or a rate object from getFrameRate(). Used as
+ *                                      default when the range contains bare frame numbers.
+ * @returns {{ start: number, end: number, frames: number, seconds: number,
+ *             rate: Object, durationTc: string } | null}
+ *   Null if rangeStr is absent, unparseable, or end ≤ start.
+ */
 function parseFrameRange(rangeStr, rateOrValue) {
   if (!rangeStr) return null;
   const parts = splitRange(rangeStr);
@@ -637,6 +693,21 @@ async function doExport() {
   }
 }
 
+/**
+ * Builds a self-contained HTML document for a scene's sound design brief,
+ * suitable for PDF export or printing via Electron's webContents.printToPDF().
+ *
+ * Respects the current UI theme (dark/light) so the export matches what the
+ * user sees on screen. Assumes sc.result is fully populated — call only after
+ * a successful Claude response.
+ *
+ * @param {Object} sc                   - Scene object with a populated result field.
+ * @param {Object} sc.result            - Claude response: must have `layers[]`,
+ *                                        `scene_summary`, `emotional_tone`, and
+ *                                        optionally `editorial_notes`.
+ * @param {string} [sc.name]            - Scene name used in the document heading.
+ * @returns {string} A complete <!DOCTYPE html> document as a string.
+ */
 function buildBriefHTML(sc) {
   const r  = sc.result;
   const dk = isDark();
@@ -1004,7 +1075,7 @@ async function genEL(i) {
   const layer    = sc.result.layers[i];
   const rate      = getFrameRate(sc.fps);
   const info      = parseFrameRange(sc.range, rate);
-  const duration = info ? Math.max(0.5, Math.min(22, info.seconds)) : 5;
+  const duration = info ? Math.max(EL_DURATION_MIN, Math.min(EL_DURATION_MAX, info.seconds)) : 5;
   const influence = parseFloat(document.getElementById('el-influence').value) || 0.3;
 
   if (!sc.layerData[i]) sc.layerData[i] = {};
@@ -1417,6 +1488,21 @@ function renderSceneList() {
     }
 
     card.append(dot, info);
+
+    if (sc.enriching) {
+      const enrichBadge = document.createElement('div');
+      enrichBadge.className = 'sc-badge-enriching';
+      enrichBadge.textContent = 'ENRICHING…';
+      card.appendChild(enrichBadge);
+    } else if (sc.enrichFailed) {
+      const failBadge = document.createElement('div');
+      failBadge.className = 'sc-badge-failed';
+      failBadge.textContent = 'RETRY';
+      failBadge.dataset.action  = 'retry-enrich-scene';
+      failBadge.dataset.sceneId = sc.id;
+      card.appendChild(failBadge);
+    }
+
     body.appendChild(card);
   });
 
@@ -1794,32 +1880,76 @@ async function confirmImport() {
 // BACKGROUND ENRICHMENT PASS  (Step 9)
 // ─────────────────────────────────────────────────────────────────────────────
 
-let enrichmentRunning = false;
+let enrichmentRunning        = false;
+let enrichmentNeedsRestart   = false;
 
+/**
+ * Processes all unenriched script scenes sequentially, calling
+ * window.soundmap.enrichScene() for each one to populate soundscapeTags,
+ * suggestedMood, and dominantLayers on the scene object.
+ *
+ * Runs one scene at a time with a 400 ms yield between calls to avoid
+ * rate-limiting. Skips scenes that are already enriched, currently enriching,
+ * or have already failed. Skips scenes being actively edited (sc.isEditing).
+ * Re-entrant calls are no-ops (guarded by the enrichmentRunning flag).
+ *
+ * Side effects: mutates scene objects in S.scenes; calls renderSceneList()
+ * and loadScriptSceneIntoWorkspace() after each successful enrichment.
+ */
 async function runEnrichmentQueue() {
-  if (enrichmentRunning) return;
-  enrichmentRunning = true;
+  if (enrichmentRunning) { enrichmentNeedsRestart = true; return; }
+  enrichmentRunning      = true;
+  enrichmentNeedsRestart = false;
   // Process scenes one at a time (low priority)
   for (let i = 0; i < S.scenes.length; i++) {
     const sc = S.scenes[i];
     if (!S.projectMode) break;
     if (sc.soundscapeTags?.length) continue; // already enriched
+    if (sc.enriching) continue;              // already in progress (double-queue guard)
+    if (sc.enrichFailed) continue;           // failed — wait for explicit retry
+
+    sc.enriching = true;
+    renderSceneList();
+
     try {
       const res = await window.soundmap.enrichScene({ heading: sc.heading, actionText: sc.actionText ?? sc.desc ?? '' });
+      sc.enriching = false;
       if (res.ok && res.enrichment) {
-        if (sc.isEditing) continue; // skip if user is actively editing this scene
+        if (sc.isEditing) { renderSceneList(); continue; } // skip if user is actively editing this scene
         sc.soundscapeTags = res.enrichment.soundscapeTags || [];
         sc.suggestedMood  = res.enrichment.suggestedMood  || '';
         sc.dominantLayers = res.enrichment.dominantLayers || [];
         // Refresh list + heading block if this is the active scene
         renderSceneList();
         if (i === S.activeScene) loadScriptSceneIntoWorkspace(i);
+      } else {
+        sc.enrichFailed = true;
+        renderSceneList();
       }
-    } catch (err) { console.warn('Enrichment failed for scene:', sc.heading, err); }
+    } catch (err) {
+      console.warn('Enrichment failed for scene:', sc.heading, err);
+      sc.enriching   = false;
+      sc.enrichFailed = true;
+      renderSceneList();
+    }
     // Small yield between calls to avoid rate limits
     await new Promise(r => setTimeout(r, 400));
   }
   enrichmentRunning = false;
+  if (enrichmentNeedsRestart) {
+    enrichmentNeedsRestart = false;
+    runEnrichmentQueue();
+  }
+}
+
+function retryEnrichScene(sceneId) {
+  const sc = S.scenes.find(s => s.id === sceneId);
+  if (!sc) return;
+  sc.enrichFailed = false;
+  sc.enriching    = false;
+  // Move to front of queue by temporarily marking other unenriched scenes as enriching=false
+  // The queue will pick it up naturally on next run since enrichFailed is cleared.
+  runEnrichmentQueue();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2168,7 +2298,7 @@ const _debouncedDoSave = debounce(async function() {
   } finally {
     saving = false;
   }
-}, 2000);
+}, AUTOSAVE_DEBOUNCE_MS);
 
 function triggerAutoSave() {
   if (!S.projectMode || !S.projectFilePath) return;

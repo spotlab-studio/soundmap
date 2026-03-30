@@ -25,6 +25,12 @@ async function getPdfParse() {
   return pdfParse;
 }
 
+// ── Numeric constants ─────────────────────────────────────────────────────────
+const SFXSCOUT_TIMEOUT_MS = 4000;
+const CLAUDE_MAX_TOKENS   = 2400;
+const EL_DURATION_MIN     = 0.5;
+const EL_DURATION_MAX     = 22;
+
 // ── JSON extraction utility ───────────────────────────────────────────────────
 // Strips markdown fences, locates the outermost JSON object or array, and
 // parses it. Returns null on any parse failure so callers can return PARSE_ERROR.
@@ -74,7 +80,7 @@ async function callSFXScoutCLI(args) {
 
   try {
     const { stdout } = await execFileAsync(cliPath, args, {
-      timeout: 4000,
+      timeout: SFXSCOUT_TIMEOUT_MS,
       maxBuffer: 1024 * 1024,
     });
     const payload = JSON.parse(String(stdout || '').trim() || '{}');
@@ -196,6 +202,37 @@ ipcMain.handle('keys:status', () => keyStatus());
 ipcMain.handle('keys:save', (_, keys) => {
   saveKeys(keys);
   return keyStatus();
+});
+ipcMain.handle('keys:validate', async (_, keys) => {
+  const result = { anthropic: false, elevenlabs: false };
+
+  if (keys?.claude) {
+    try {
+      const ctrl = new AbortController();
+      const tid  = setTimeout(() => ctrl.abort(), 8000);
+      const res  = await fetch('https://api.anthropic.com/v1/models', {
+        headers: { 'x-api-key': keys.claude, 'anthropic-version': '2023-06-01' },
+        signal: ctrl.signal,
+      });
+      clearTimeout(tid);
+      result.anthropic = res.ok;
+    } catch (_) {}
+  }
+
+  if (keys?.el) {
+    try {
+      const ctrl = new AbortController();
+      const tid  = setTimeout(() => ctrl.abort(), 8000);
+      const res  = await fetch('https://api.elevenlabs.io/v1/user', {
+        headers: { 'xi-api-key': keys.el },
+        signal: ctrl.signal,
+      });
+      clearTimeout(tid);
+      result.elevenlabs = res.ok;
+    } catch (_) {}
+  }
+
+  return result;
 });
 ipcMain.handle('open-external', async (_, url) => {
   if (!isAllowedExternalUrl(url)) return { ok: false, reason: 'blocked_url' };
@@ -349,7 +386,7 @@ ipcMain.handle('anthropic:analyze', async (event, payload) => {
       },
       body: JSON.stringify({
         model: 'claude-sonnet-4-5',
-        max_tokens: 2400,
+        max_tokens: CLAUDE_MAX_TOKENS,
         stream: true,
         system: systemPrompt,
         messages: [{ role: 'user', content: userMsg }],
@@ -407,7 +444,7 @@ ipcMain.handle('elevenlabs:generate', async (_, payload) => {
   if (!keys.el) return { ok: false, reason: 'missing_key' };
 
   const text = asTrimmedString(payload?.text, 1200);
-  const durationSeconds = clampNumber(payload?.durationSeconds, 0.5, 22, 5);
+  const durationSeconds = clampNumber(payload?.durationSeconds, EL_DURATION_MIN, EL_DURATION_MAX, 5);
   const promptInfluence = clampNumber(payload?.promptInfluence, 0, 1, 0.3);
   if (!text) return { ok: false, reason: 'missing_text' };
 

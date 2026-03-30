@@ -8,16 +8,9 @@
 
 ### 🟡 Medium Lift
 
-- [ ] **Enrichment progress indicators per scene** - Add "enriching…" badge on scene cards while queue is running; "failed" state with per-scene retry button when enrichment fails. Requires wiring per-scene IPC progress events back to renderer state.
-
-
 - [ ] **Improve re-import heading-match resilience** - The current `new Map(S.scenes.map(s => [s.heading, s]))` approach orphans briefs on any heading change (typo fix, location rename, production rewrite). Consider fuzzy matching or scene-ID anchoring.
 
 - [ ] **Export progress feedback + cancellation** - Large projects with attached audio can take minutes to export with no UI feedback. Add a progress indicator and cancel button to the export flow.
-
-- [ ] **Replace magic numbers with named constants** - Document and centralise: `0.5` / `22` (ElevenLabs duration bounds), `2000` (auto-save debounce ms), `4000` (SFXScout timeout ms), `2400` (Claude max tokens).
-
-- [ ] **Add JSDoc to complex functions** - At minimum: `parseFrameRange`, `buildBriefHTML`, `runEnrichmentQueue`. These are the hardest to understand and have no documentation.
 
 ### 🔵 Big Refactor (Post-v0.3.0)
 
@@ -27,11 +20,35 @@
 
 - [ ] **Consistent null handling audit** - Audit all `||` uses where `0` or `''` is a legitimate value and replace with `??`. Pay particular attention to `fps` and other numeric fields.
 
+---
+
+### 📦 Distribution & API Strategy (Spec Section 13)
+
+- [x] **Implement BYOK settings panel** - Settings UI for Anthropic and ElevenLabs API key entry. Keys stored via `safeStorage.encryptString()` in main process; decrypted on demand, never surfaced to renderer. All checklist items complete: key entry fields, visibility toggle (eye button per field), save/clear actions, `keys:validate` IPC handler pings both APIs on save, per-key status badge (neutral/green/red). *(completed 2026-03-30)*
+
+- [ ] **Privacy Mode — Ollama local LLM integration** - Zero-terminal-required guided setup flow for Ollama. Model manifest system for version tracking. Default model: Qwen2.5 32B. Tiered alternatives by RAM: Llama 3.3 70B, Mistral Small 3.1, Gemma 3 12B. Prompt engineering only (no fine-tuning) — explicit system prompt, inline JSON schema, few-shot examples from validated Claude output, validation/retry loop. Local models need more hand-holding on JSON output; retry logic is non-negotiable here. Privacy Mode is a product differentiator for users on NDA-protected material — surface it as such, not as a power-user toggle.
+
+---
+
+### 🔗 SFXScout Integration Roadmap (Spec Section 14)
+
+**Sequencing note:** SFXScout ships first. Bundle integration follows. Do not build Phase B until HDZ has been run through the full pipeline and SFX cue output is confirmed stable.
+
+- [ ] **Phase A — URL scheme handoff** - Single-cue "Open in SFXScout" button per layer. Fires `sfxscout://search?q=<encoded_cue>` URL scheme. Small change on the SFXScout side to register and handle the scheme; minimal SoundMap work. Ship this quickly — it's the first visible integration point for users who own both apps.
+
+- [ ] **Phase B — Batch scene queue (gate: HDZ validation)** - `.soundmap` file ingested by SFXScout to build a scene-grouped search queue. Do not start until: (1) SFXScout V1 is shipped, and (2) HDZ pipeline run confirms SFX cue output is structured and consistent enough to be useful as a search queue. Building the SFXScout reader against a moving target wastes the effort.
+
 ## Waiting On
 
 ## Someday
 
 ## Done
+
+### 🟡 Medium Lift (completed 2026-03-30)
+
+- [x] **Replace magic numbers with named constants** - `EL_DURATION_MIN` / `EL_DURATION_MAX`, `AUTOSAVE_DEBOUNCE_MS`, `SFXSCOUT_TIMEOUT_MS`, `CLAUDE_MAX_TOKENS` added to `main.js` and `renderer.js`. All call sites updated.
+- [x] **Add JSDoc to complex functions** - `parseFrameRange`, `buildBriefHTML`, `runEnrichmentQueue` in `renderer.js` now documented with params, return values, and side-effect notes.
+- [x] **Enrichment progress indicators per scene** - "ENRICHING…" badge shown while queue processes each scene; "RETRY" button appears on failure. `retryEnrichScene()` clears state and re-triggers queue. Double-queue guard via `sc.enriching` check.
 
 ### 🟡 Medium Lift — Pre-v0.3.0 (completed 2026-03-27)
 
