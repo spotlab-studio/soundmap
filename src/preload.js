@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld('soundmap', {
   // SFXScout
   sfxAvailable:  ()         => ipcRenderer.invoke('sfxscout:available'),
   sfxSearch:     (query)    => ipcRenderer.invoke('sfxscout:search', query),
+  sfxOpenUrl:    (query)    => ipcRenderer.invoke('sfxscout:open-url', query),
   exportSfxFile: (filePath) => ipcRenderer.invoke('export:sfx-file', filePath),
 
   // Script import (v0.3.0)

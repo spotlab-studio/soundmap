@@ -3,7 +3,7 @@
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { mergeScenes, POSITION_FALLBACK_THRESHOLD } = require('../src/scriptMerger');
+const { mergeScenes, POSITION_FALLBACK_THRESHOLD, normalizeHeading, headingEditDistance, FUZZY_HEADING_THRESHOLD } = require('../src/scriptMerger');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -326,5 +326,90 @@ describe('mergeScenes — empty inputs', () => {
     assert.equal(result.added.length, 0);
     assert.deepEqual(result.removed, ['sc_001', 'sc_002']);
     result.scenes.forEach(sc => assert.equal(sc.status, 'removed'));
+  });
+});
+
+describe('normalizeHeading', () => {
+  test('strips periods and collapses surrounding spaces', () => {
+    assert.equal(normalizeHeading('INT. ROOM - DAY'), 'INT ROOM DAY');
+  });
+  test('normalises em-dash and collapses surrounding spaces', () => {
+    assert.equal(normalizeHeading('EXT. HARBOUR — DAWN'), 'EXT HARBOUR DAWN');
+  });
+  test('collapses multiple whitespace runs', () => {
+    assert.equal(normalizeHeading('INT.  OFFICE  -  DAY'), 'INT OFFICE DAY');
+  });
+  test('uppercases input', () => {
+    assert.equal(normalizeHeading('int. office - day'), 'INT OFFICE DAY');
+  });
+  test('null / undefined returns empty string', () => {
+    assert.equal(normalizeHeading(null), '');
+    assert.equal(normalizeHeading(undefined), '');
+  });
+});
+
+describe('headingEditDistance', () => {
+  test('identical strings = 0', () => {
+    assert.equal(headingEditDistance('HARBOUR', 'HARBOUR'), 0);
+  });
+  test('HARBOUR → HARBOR = edit distance 1 (delete U)', () => {
+    assert.equal(headingEditDistance('HARBOUR', 'HARBOR'), 1);
+  });
+  test('empty string vs non-empty = length of non-empty', () => {
+    assert.equal(headingEditDistance('', 'ABC'), 3);
+    assert.equal(headingEditDistance('ABC', ''), 3);
+  });
+});
+
+describe('mergeScenes — fuzzy heading match', () => {
+  test('British/American spelling variant is matched and brief preserved', () => {
+    const brief = { scene_summary: 'Dawn at the harbour' };
+    // Use distinct scene numbers so the scene-number pass does not fire before fuzzy
+    const existing = [
+      makeScene({ id: 'sc_001', sceneNumber: '1', heading: 'EXT. HARBOUR - DAWN', brief, status: 'complete' }),
+    ];
+    const incoming = [
+      makeScene({ id: 'sc_new', sceneNumber: '99', heading: 'EXT. HARBOR - DAWN' }),
+    ];
+    const result = mergeScenes(existing, incoming);
+    assert.equal(result.scenes.length, 1);
+    assert.equal(result.scenes[0].id, 'sc_001', 'existing id preserved');
+    assert.deepEqual(result.scenes[0].brief, brief, 'brief preserved');
+    assert.equal(result.scenes[0].status, 'complete', 'status preserved');
+    assert.deepEqual(result.preserved, ['sc_001']);
+    assert.equal(result.added.length, 0);
+  });
+
+  test('normalised-exact match (punctuation/spacing differences only) preserves brief', () => {
+    const brief = { scene_summary: 'Inside the police station' };
+    // Distinct scene numbers so only fuzzy matching can connect them
+    const existing = [
+      makeScene({ id: 'sc_002', sceneNumber: '5', heading: 'INT. POLICE STATION - DAY', brief }),
+    ];
+    const incoming = [
+      makeScene({ id: 'sc_new2', sceneNumber: '50', heading: 'INT POLICE STATION DAY' }),
+    ];
+    const result = mergeScenes(existing, incoming);
+    assert.equal(result.scenes[0].id, 'sc_002');
+    assert.deepEqual(result.scenes[0].brief, brief);
+    assert.deepEqual(result.preserved, ['sc_002']);
+  });
+
+  test('heading differing only in time-of-day is NOT fuzzy-matched', () => {
+    // "EXT. CITY STREET - DAY" vs "EXT. CITY STREET - NIGHT" — similarity ~0.76, below threshold
+    // Distinct scene numbers + fractionUnmatched = 1.0 ≥ POSITION_FALLBACK_THRESHOLD,
+    // so neither scene-number match nor position fallback fires either.
+    const existing = [
+      makeScene({ id: 'sc_003', sceneNumber: '7', heading: 'EXT. CITY STREET - DAY', brief: { scene_summary: 'day' } }),
+    ];
+    const incoming = [makeScene({ id: 'sc_new3', sceneNumber: '70', heading: 'EXT. CITY STREET - NIGHT' })];
+    const result = mergeScenes(existing, incoming);
+    assert.equal(result.added.length, 1, 'incoming treated as new scene');
+    assert.equal(result.removed.length, 1, 'existing treated as removed');
+  });
+
+  test('FUZZY_HEADING_THRESHOLD is a number between 0 and 1', () => {
+    assert.ok(typeof FUZZY_HEADING_THRESHOLD === 'number');
+    assert.ok(FUZZY_HEADING_THRESHOLD > 0 && FUZZY_HEADING_THRESHOLD < 1);
   });
 });

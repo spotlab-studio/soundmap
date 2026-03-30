@@ -211,6 +211,7 @@ function handleActionClick(event) {
     case 'generate-el': genEL(Number(target.dataset.layerIndex)); break;
     case 'download-el': dlAudio(Number(target.dataset.layerIndex)); break;
     case 'search-sfx': searchSFX(Number(target.dataset.layerIndex)); break;
+    case 'open-in-sfxscout': openInSFXScout(Number(target.dataset.layerIndex)); break;
     case 'export-sfx-file': exportSfxFile(target.dataset.filePath); break;
     case 'play-audio': playAudio(target.dataset.url, target.dataset.playId); break;
     default: break;
@@ -951,31 +952,56 @@ function buildELView(i, layer, sc, cat, dark) {
 }
 
 function buildSFXView(i, layer, sc) {
-  const ld = (sc.layerData[i] || {}).sfx;
-  if (!ld) return actionButton('button', 'btn', 'search-sfx', { layerIndex: i }, '⌕ SEARCH', { style: { color: '#cc88ff' } });
-  if (ld.status === 'searching') return statusText('SEARCHING...');
-  if (ld.status === 'error') return inlineErrorWithRetry(ld.reason || 'Search failed', 'search-sfx', { layerIndex: i }, '#cc88ff');
-  if (ld.status==='ready') {
-    if (!ld.results.length) return smallNote('No results in library.');
-    const list = createNode('div', { className: 'fs-list' });
-    ld.results.forEach((r, ri) => {
-      const item = createNode('div', { className: 'sfx-item' });
-      const name = createNode('div', { className: 'sfx-name', text: r.filename || '' });
-      name.title = r.path || '';
-      const exportBtn = actionButton('button', 'btn-circ sfx-export', 'export-sfx-file', { filePath: r.path || '' }, '↓', { title: 'Save file…', style: { color: '#cc88ff' } });
-      item.append(
-        playButton(`sfx-${i}-${ri}`, r.url || ''),
-        name,
-        createNode('div', { className: 'sfx-dur', text: r.duration ? `${r.duration.toFixed(1)}s` : '' }),
-        createNode('span', { className: 'sfx-badge', text: 'LOCAL' }),
-        exportBtn,
-      );
-      list.appendChild(item);
-    });
-    list.appendChild(actionButton('button', 'btn sm', 'search-sfx', { layerIndex: i }, '↻', { style: { color: '#cc88ff', marginTop: '3px' } }));
-    return list;
+  const ld    = (sc.layerData[i] || {}).sfx;
+  const query = layer.sfxscout_query || '';
+  const wrap  = createNode('div', {});
+
+  // Local search state
+  let localView;
+  if (!ld) {
+    localView = actionButton('button', 'btn', 'search-sfx', { layerIndex: i }, '⌕ SEARCH LOCAL', { style: { color: '#cc88ff' } });
+  } else if (ld.status === 'searching') {
+    localView = statusText('SEARCHING...');
+  } else if (ld.status === 'error') {
+    localView = inlineErrorWithRetry(ld.reason || 'Search failed', 'search-sfx', { layerIndex: i }, '#cc88ff');
+  } else if (ld.status === 'ready') {
+    if (!ld.results.length) {
+      localView = smallNote('No results in library.');
+    } else {
+      const list = createNode('div', { className: 'fs-list' });
+      ld.results.forEach((r, ri) => {
+        const item      = createNode('div', { className: 'sfx-item' });
+        const name      = createNode('div', { className: 'sfx-name', text: r.filename || '' });
+        name.title      = r.path || '';
+        const exportBtn = actionButton('button', 'btn-circ sfx-export', 'export-sfx-file', { filePath: r.path || '' }, '↓', { title: 'Save file…', style: { color: '#cc88ff' } });
+        item.append(
+          playButton(`sfx-${i}-${ri}`, r.url || ''),
+          name,
+          createNode('div', { className: 'sfx-dur', text: r.duration ? `${r.duration.toFixed(1)}s` : '' }),
+          createNode('span', { className: 'sfx-badge', text: 'LOCAL' }),
+          exportBtn,
+        );
+        list.appendChild(item);
+      });
+      list.appendChild(actionButton('button', 'btn sm', 'search-sfx', { layerIndex: i }, '↻', { style: { color: '#cc88ff', marginTop: '3px' } }));
+      localView = list;
+    }
+  } else {
+    localView = document.createTextNode('');
   }
-  return document.createTextNode('');
+
+  wrap.appendChild(localView);
+
+  // Open in SFXScout — fires sfxscout:// URL scheme (works independently of CLI)
+  if (query) {
+    wrap.appendChild(actionButton(
+      'button', 'btn sm', 'open-in-sfxscout', { layerIndex: i },
+      '↗ OPEN IN SFXSCOUT',
+      { style: { color: '#cc88ff', display: 'block', marginTop: '5px', letterSpacing: '1px' } },
+    ));
+  }
+
+  return wrap;
 }
 
 function refreshLayer(i) {
@@ -1119,6 +1145,13 @@ async function searchSFX(i) {
 async function exportSfxFile(filePath) {
   if (!filePath) return;
   await window.soundmap.exportSfxFile(filePath);
+}
+
+function openInSFXScout(i) {
+  const layer = scene()?.result?.layers?.[i];
+  const query = layer?.sfxscout_query || layer?.label;
+  if (!query) return;
+  window.soundmap.sfxOpenUrl(query).catch(() => {});
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2274,6 +2307,32 @@ function debounce(fn, ms) {
 // ─────────────────────────────────────────────────────────────────────────────
 // BEGIN_SCRIPT_MERGER
 const POSITION_FALLBACK_THRESHOLD = 0.3;
+const FUZZY_HEADING_THRESHOLD     = 0.85;
+const FUZZY_HEADING_MIN_LEN       = 10;
+
+function normalizeHeading(h) {
+  return String(h || '')
+    .toUpperCase()
+    .replace(/\./g, '')
+    .replace(/[-–—,]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function headingEditDistance(a, b) {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  let curr = new Array(b.length + 1);
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      curr[j] = a[i - 1] === b[j - 1]
+        ? prev[j - 1]
+        : 1 + Math.min(prev[j], curr[j - 1], prev[j - 1]);
+    }
+    [prev, curr] = [curr, prev];
+  }
+  return prev[b.length];
+}
 
 function mergeScenes(existingScenes, incomingScenes) {
   const byHeading = new Map();
@@ -2291,6 +2350,7 @@ function mergeScenes(existingScenes, incomingScenes) {
   for (let i = 0; i < incomingScenes.length; i++) {
     const inc = incomingScenes[i];
 
+    // 1. Exact heading match
     if (inc.heading && byHeading.has(inc.heading)) {
       const ex = byHeading.get(inc.heading);
       if (!matchedExistingIds.has(ex.id)) {
@@ -2300,12 +2360,39 @@ function mergeScenes(existingScenes, incomingScenes) {
       }
     }
 
+    // 2. Scene-number match
     const incNum = String(inc.sceneNumber || '');
     if (incNum && byNumber.has(incNum)) {
       const ex = byNumber.get(incNum);
       if (!matchedExistingIds.has(ex.id) && ex.heading !== inc.heading) {
         matched.set(i, { existing: ex, reason: 'number' });
         matchedExistingIds.add(ex.id);
+        continue;
+      }
+    }
+
+    // 3. Fuzzy heading match — catches typos + punctuation/spacing differences
+    const normInc = normalizeHeading(inc.heading);
+    if (normInc.length >= FUZZY_HEADING_MIN_LEN) {
+      let bestScore = 0;
+      let bestEx    = null;
+      let exactNorm = null;
+
+      for (const [heading, ex] of byHeading) {
+        if (matchedExistingIds.has(ex.id)) continue;
+        const normEx = normalizeHeading(heading);
+        if (normEx === normInc) { exactNorm = ex; break; }
+        if (normEx.length >= FUZZY_HEADING_MIN_LEN) {
+          const dist  = headingEditDistance(normInc, normEx);
+          const score = 1 - dist / Math.max(normInc.length, normEx.length);
+          if (score > bestScore) { bestScore = score; bestEx = ex; }
+        }
+      }
+
+      const fuzzy = exactNorm ?? (bestScore >= FUZZY_HEADING_THRESHOLD ? bestEx : null);
+      if (fuzzy && !matchedExistingIds.has(fuzzy.id)) {
+        matched.set(i, { existing: fuzzy, reason: 'fuzzy' });
+        matchedExistingIds.add(fuzzy.id);
         continue;
       }
     }
@@ -2356,7 +2443,7 @@ function mergeScenes(existingScenes, incomingScenes) {
         frameRange:  existing.frameRange  ?? { start: null, end: null, fps: null },
       };
 
-      if (reason === 'heading') {
+      if (reason === 'heading' || reason === 'fuzzy') {
         preserved.push(existing.id);
       } else {
         updated.push(existing.id);

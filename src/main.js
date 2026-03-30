@@ -486,6 +486,13 @@ ipcMain.handle('sfxscout:available', () => {
   return callSFXScoutCLI(['available']);
 });
 
+ipcMain.handle('sfxscout:open-url', (_, rawQuery) => {
+  const query = asTrimmedString(rawQuery, 500);
+  if (!query) return { ok: false, reason: 'missing_query' };
+  shell.openExternal('sfxscout://search?q=' + encodeURIComponent(query));
+  return { ok: true };
+});
+
 ipcMain.handle('sfxscout:search', (_, rawQuery) => {
   const query = asTrimmedString(rawQuery, 200);
   if (!query) return { ok: false, reason: 'missing_query', results: [] };

@@ -8,8 +8,6 @@
 
 ### 🟡 Medium Lift
 
-- [ ] **Improve re-import heading-match resilience** - The current `new Map(S.scenes.map(s => [s.heading, s]))` approach orphans briefs on any heading change (typo fix, location rename, production rewrite). Consider fuzzy matching or scene-ID anchoring.
-
 - [ ] **Export progress feedback + cancellation** - Large projects with attached audio can take minutes to export with no UI feedback. Add a progress indicator and cancel button to the export flow.
 
 ### 🔵 Big Refactor (Post-v0.3.0)
@@ -34,7 +32,7 @@
 
 **Sequencing note:** SFXScout ships first. Bundle integration follows. Do not build Phase B until HDZ has been run through the full pipeline and SFX cue output is confirmed stable.
 
-- [ ] **Phase A — URL scheme handoff** - Single-cue "Open in SFXScout" button per layer. Fires `sfxscout://search?q=<encoded_cue>` URL scheme. Small change on the SFXScout side to register and handle the scheme; minimal SoundMap work. Ship this quickly — it's the first visible integration point for users who own both apps.
+- [x] **Phase A — URL scheme handoff** - "↗ OPEN IN SFXSCOUT" button added to each layer's SFX section. Fires `sfxscout://search?q=<encoded_query>` via `sfxscout:open-url` IPC + `shell.openExternal`. Falls back to layer label if no sfxscout_query. *(completed 2026-03-30)*
 
 - [ ] **Phase B — Batch scene queue (gate: HDZ validation)** - `.soundmap` file ingested by SFXScout to build a scene-grouped search queue. Do not start until: (1) SFXScout V1 is shipped, and (2) HDZ pipeline run confirms SFX cue output is structured and consistent enough to be useful as a search queue. Building the SFXScout reader against a moving target wastes the effort.
 
@@ -46,6 +44,7 @@
 
 ### 🟡 Medium Lift (completed 2026-03-30)
 
+- [x] **Improve re-import heading-match resilience** - Added `normalizeHeading` + two-row Levenshtein to `scriptMerger.js` as a third matching pass (after exact heading and scene-number). Handles British/American spelling variants (HARBOUR→HARBOR), period stripping, and dash normalisation. Threshold 0.85 — won't false-match headings that differ only in time-of-day. Inlined copy in `renderer.js` kept in sync. 12 new tests.
 - [x] **Spotlab brand colours applied** - Dark palette updated to spec: `--bg #0d1117`, `--bg2 #12171d`, `--bg3 #181c22`, `--accent #00fdfe`. All derived variables (borders, dimmer, modal-bg) adjusted to match neutral dark stack.
 - [x] **Scanned PDF: alert → modal** - `showScannedPDFWarning()` now opens the import modal with a styled `.ip-error-msg` block and hides the Confirm button. No more `alert()`.
 - [x] **Import modal merge/split/edit** - Each scene row in the import modal has: inline editable heading (click to edit), ↓ MERGE with next, + INSERT blank scene after, × DELETE. `renderImportSceneList()` mutates `S.pendingImport.scenes` in place so `confirmImport()` picks up all changes.
