@@ -556,6 +556,13 @@ input[type=number] { -moz-appearance: textfield; }
 .sc-loc  { font-size: 0.62rem; color: var(--text3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sc-tod  { font-size: 0.52rem; color: var(--muted); margin-top: 1px; }
 .sc-tags { display: flex; gap: 2px; flex-wrap: wrap; margin-top: 3px; }
+.sc-rename-btn {
+  flex-shrink: 0; margin-left: auto; padding: 2px 5px;
+  background: none; border: none; color: var(--dimmer); cursor: pointer;
+  font-size: 0.7rem; opacity: 0; transition: opacity 0.1s;
+}
+.scene-card:hover .sc-rename-btn { opacity: 1; }
+.sc-rename-btn:hover { color: var(--text3); }
 .sc-tag  {
   font-size: 0.38rem; letter-spacing: 0.5px; padding: 1px 4px;
   background: var(--bg); border: 1px solid var(--dimmest); border-radius: 2px;
@@ -652,6 +659,16 @@ input[type=number] { -moz-appearance: textfield; }
   width: auto; border: none; padding: 0; background: none;
   accent-color: var(--accent); flex-shrink: 0;
 }
+
+/* ── Export progress modal ── */
+#export-progress-modal {
+  position: fixed; inset: 0; background: var(--overlay);
+  z-index: 220; display: none; align-items: center; justify-content: center;
+}
+#export-progress-modal.open { display: flex; }
+.ep-bar-wrap { background: var(--bg3); border-radius: 2px; height: 3px; overflow: hidden; margin: 14px 0 6px; }
+.ep-bar { height: 100%; background: var(--accent); width: 0%; transition: width 0.25s ease; }
+.ep-detail { font-size: 0.46rem; color: var(--label); font-family: var(--font-mono); letter-spacing: 0.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 1em; }
 
 /* ── Import review modal ── */
 #import-modal {
@@ -1114,6 +1131,20 @@ input[type=number] { -moz-appearance: textfield; }
     <div class="modal-actions">
       <button class="btn-save" data-action="confirm-pdf-export">GENERATE PDF</button>
       <button class="btn-cancel" data-action="close-pdf-scope-modal">CANCEL</button>
+    </div>
+  </div>
+</div>
+
+<!-- Export Progress Modal -->
+<div id="export-progress-modal">
+  <div class="modal" style="width:340px">
+    <div class="modal-hd">
+      <span class="modal-title" id="ep-title">EXPORTING</span>
+    </div>
+    <div class="ep-bar-wrap"><div class="ep-bar" id="ep-bar"></div></div>
+    <div class="ep-detail" id="ep-detail"></div>
+    <div style="margin-top:18px">
+      <button class="btn-cancel" data-action="cancel-export" style="width:100%">CANCEL</button>
     </div>
   </div>
 </div>

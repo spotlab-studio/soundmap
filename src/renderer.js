@@ -1,9 +1,13 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // CONSTANTS
 // ─────────────────────────────────────────────────────────────────────────────
-const EL_DURATION_MIN    = 0.5;
-const EL_DURATION_MAX    = 22;
-const AUTOSAVE_DEBOUNCE_MS = 2000;
+const ELEVENLABS_DURATION_MIN_S    = 0.5;   // ElevenLabs API hard lower bound for duration
+const ELEVENLABS_DURATION_MAX_S    = 22;    // ElevenLabs API hard upper bound for duration
+const ELEVENLABS_DURATION_FALLBACK_S = 5;   // default duration when no frame range is available
+const EL_INFLUENCE_DEFAULT         = 0.3;   // default prompt influence for ElevenLabs sound generation
+const AUTOSAVE_DEBOUNCE_MS         = 2000;  // ms to wait after last edit before triggering auto-save to disk
+const ZOOM_MIN                     = 0.7;   // minimum UI zoom factor (prevent content from becoming too small)
+const ZOOM_MAX                     = 2.0;   // maximum UI zoom factor (prevent content from overflowing)
 
 const CAT = {
   BG:    { bg:'#0f1f0f', border:'#1e3d1e', text:'#4dff4d', bgL:'#f0fff0', borderL:'#90d090', textL:'#228822' },
@@ -72,6 +76,7 @@ const S = {
 
 let activeAnalyzeRequestId = null;
 let activeAnalyzeText = '';
+let exportCancelled = false;
 
 function newScene(name) {
   return {
@@ -104,6 +109,14 @@ async function init() {
   });
 
   window.soundmap.onEnrichProgress(handleEnrichProgress);
+
+  window.soundmap.onExportPDFProgress(({ current, total, sceneName }) => {
+    const detail = sceneName ? `Scene ${current}/${total} — ${sceneName}` : `${current} / ${total}`;
+    updateExportProgress(current, total, detail);
+  });
+  window.soundmap.onExportAudioProgress(({ current, total, name }) => {
+    updateExportProgress(current, total, `${current} / ${total}  —  ${name}`);
+  });
 
   const sfxStatus = await window.soundmap.sfxAvailable();
   S.sfxAvailable  = sfxStatus.available;
@@ -225,6 +238,11 @@ function handleActionClick(event) {
       retryEnrichScene(target.dataset.sceneId);
       break;
     }
+    case 'rename-scene': {
+      event.stopPropagation();
+      renameScene(Number(target.dataset.sceneIndex));
+      break;
+    }
     case 'close-sessions': closeSessions(); break;
     case 'close-name-modal': closeNameModal(); break;
     case 'do-save-session': doSaveSession(); break;
@@ -291,7 +309,7 @@ function updateInfluenceLabel() {
 // ─────────────────────────────────────────────────────────────────────────────
 let currentZoom = 1.0;
 function adjustZoom(delta) {
-  currentZoom = Math.min(2.0, Math.max(0.7, currentZoom + delta));
+  currentZoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, currentZoom + delta));
   document.documentElement.style.setProperty('--zoom', currentZoom.toFixed(2));
 }
 
@@ -407,17 +425,23 @@ function splitRange(rangeStr) {
  * Parses a frame range string into structured frame/timecode data.
  *
  * Accepts either bare frame numbers ("1001–2000") or SMPTE timecode strings
- * ("01:00:00:00–01:00:30:00"). When a timecode separator is present, the
+ * ("01:00:00:00–01:00:30:00"). When a timecode string is present, the
  * drop-frame flag is inferred from the separator character (';' = drop-frame)
- * and overrides the hint in rateOrValue.
+ * and overrides the hint in rateOrValue. Invalid timecode field values
+ * (minutes > 59, seconds > 59, frame count ≥ nominal FPS, or a drop-frame
+ * code at a non-skip boundary) return null. If either side uses drop-frame
+ * timecode, the resolved rate for the returned object is also drop-frame.
  *
- * @param {string}        rangeStr    - Range string separated by any dash variant.
+ * @param {string}        rangeStr    - Range string separated by any dash variant
+ *                                      (-, –, —). Absent or empty → null.
  * @param {string|Object} rateOrValue - Frame rate hint: a label string ("24", "29.97")
  *                                      or a rate object from getFrameRate(). Used as
- *                                      default when the range contains bare frame numbers.
+ *                                      the default when the range contains bare frame
+ *                                      numbers; ignored when timecode strings supply
+ *                                      their own drop-frame flag.
  * @returns {{ start: number, end: number, frames: number, seconds: number,
  *             rate: Object, durationTc: string } | null}
- *   Null if rangeStr is absent, unparseable, or end ≤ start.
+ *   Null if rangeStr is absent, either side is unparseable, or end ≤ start.
  */
 function parseFrameRange(rangeStr, rateOrValue) {
   if (!rangeStr) return null;
@@ -469,6 +493,20 @@ function timecodeToFrames([h, m, s, f], rate) {
   return ((h * 3600 + m * 60 + s) * rate.nominal + f) - dropFrames * (totalMinutes - Math.floor(totalMinutes / 10));
 }
 
+/**
+ * Converts a frame count to a SMPTE timecode string.
+ *
+ * Non-drop-frame rates produce "HH:MM:SS:FF"; 29.97 drop-frame produces
+ * "HH:MM:SS;FF" (semicolon before the frame field). The drop-frame correction
+ * uses constants hardcoded for 29.97 DF — passing any other rate with
+ * `dropFrame: true` will yield incorrect output.
+ *
+ * @param {number} frames - Total frame count. Floored to an integer internally.
+ * @param {Object} rate   - Rate object from getFrameRate(), with `nominal`
+ *                          (integer frames per second) and `dropFrame` (boolean).
+ * @returns {string} Timecode string ("HH:MM:SS:FF" / "HH:MM:SS;FF"),
+ *   or '' if frames is not a finite number or is negative.
+ */
 function framesToTimecode(frames, rate) {
   if (!Number.isFinite(frames) || frames < 0) return '';
 
@@ -525,6 +563,17 @@ function frameToTC(frame, fps) {
 }
 // END_FRAME_TO_TC
 
+/**
+ * Reads the #frame-start, #frame-end, and #fps DOM inputs and updates the
+ * timecode display and the active scene's frameRange state.
+ *
+ * When both inputs parse as integers and end > start, writes
+ * `{ start, end, fps: rate.exact }` to `scene().frameRange` and sets
+ * #tc-display to "IN HH:MM:SS:FF  OUT HH:MM:SS:FF  DUR HH:MM:SS:FF  ·  Nf  ·  N.NNs".
+ * When either input is empty, non-integer, or end ≤ start, clears #tc-display
+ * and writes `{ start: null, end: null, fps: null }` to `scene().frameRange`.
+ * Always writes the current fps key string to `scene().fps`.
+ */
 function onFrameInputChange() {
   const startVal = document.getElementById('frame-start').value;
   const endVal   = document.getElementById('frame-end').value;
@@ -611,9 +660,11 @@ let _renameSceneIndex = null;
 
 function renameScene(i) {
   _renameSceneIndex = i;
+  const sc  = S.scenes[i];
+  const cur = S.projectMode ? (sc.heading || '') : (sc.name || '');
   const inp = document.getElementById('rename-input');
-  inp.value = S.scenes[i].name || '';
-  inp.placeholder = S.scenes[i].name || 'Untitled';
+  inp.value       = cur;
+  inp.placeholder = cur || 'Untitled';
   document.getElementById('rename-modal').classList.add('open');
   setTimeout(() => { inp.select(); inp.focus(); }, 50);
 }
@@ -624,13 +675,22 @@ function closeRenameModal() {
 }
 
 function doRenameScene() {
-  const i    = _renameSceneIndex;
-  const inp  = document.getElementById('rename-input');
-  const name = inp.value.trim() || inp.placeholder || 'Untitled';
+  const i   = _renameSceneIndex;
+  const inp = document.getElementById('rename-input');
+  const val = inp.value.trim() || inp.placeholder || 'Untitled';
   closeRenameModal();
   if (i === null || !S.scenes[i]) return;
-  S.scenes[i].name = name;
-  renderSceneTabs();
+  if (S.projectMode) {
+    S.scenes[i].heading = val.toUpperCase();
+    const headText = document.getElementById('scene-heading-text');
+    if (headText && i === S.activeScene) headText.textContent = S.scenes[i].heading;
+    renderSceneList();
+    setProjectDirty(true);
+    triggerAutoSave();
+  } else {
+    S.scenes[i].name = val;
+    renderSceneTabs();
+  }
 }
 
 function saveCurrentFormToScene() {
@@ -777,28 +837,42 @@ async function doExport() {
       audioFiles.push({ name: label + '.mp3', blob: ld.el.blob });
     }
   });
-  if (audioFiles.length) {
-    const files = await Promise.all(audioFiles.map(async f => ({
-      name: f.name, buffer: await f.blob.arrayBuffer(),
-    })));
-    await window.soundmap.exportAudio(files);
+  if (!audioFiles.length) return;
+  const files = await Promise.all(audioFiles.map(async f => ({
+    name: f.name, buffer: await f.blob.arrayBuffer(),
+  })));
+  showExportProgress(`Exporting audio (${files.length} file${files.length !== 1 ? 's' : ''})`);
+  const audioResult = await window.soundmap.exportAudio(files);
+  hideExportProgress();
+  if (!audioResult?.ok) return;
+  if (audioResult.cancelled) {
+    showToast(`Audio export stopped — ${audioResult.written} of ${files.length} files saved`);
+  } else {
+    showToast(`${audioResult.written} audio file${audioResult.written !== 1 ? 's' : ''} exported`, 6000, {
+      label: 'REVEAL',
+      onClick: () => window.soundmap.showInFolder(audioResult.dir),
+    });
   }
 }
 
 /**
  * Builds a self-contained HTML document for a scene's sound design brief,
- * suitable for PDF export or printing via Electron's webContents.printToPDF().
+ * suitable for PDF export via Electron's webContents.printToPDF().
  *
- * Respects the current UI theme (dark/light) so the export matches what the
- * user sees on screen. Assumes sc.result is fully populated — call only after
- * a successful Claude response.
+ * Reads the current UI theme (dark/light) to match export colours to what the
+ * user sees on screen. Does not read sc.layerData — audio state is not
+ * included in the export.
  *
- * @param {Object} sc                   - Scene object with a populated result field.
- * @param {Object} sc.result            - Claude response: must have `layers[]`,
- *                                        `scene_summary`, `emotional_tone`, and
- *                                        optionally `editorial_notes`.
- * @param {string} [sc.name]            - Scene name used in the document heading.
- * @returns {string} A complete <!DOCTYPE html> document as a string.
+ * @param {Object}   sc              - Scene object.
+ * @param {Object}   sc.result       - Parsed Claude response. Must contain `layers[]`,
+ *                                     `scene_summary`, and `emotional_tone`.
+ *                                     `editorial_notes` is optional; omitted if absent.
+ * @param {Object[]} sc.result.layers - Each layer must have `category`, `label`,
+ *                                     `description`, `timing`, and `priority`.
+ *                                     Priority colours: essential → red, important → yellow,
+ *                                     anything else → muted.
+ * @param {string}   [sc.name]       - Scene name rendered in the document heading.
+ * @returns {string} A complete `<!DOCTYPE html>` document as a string.
  */
 function buildBriefHTML(sc) {
   const r  = sc.result;
@@ -849,6 +923,23 @@ ${r.editorial_notes ? `<div class="lbl" style="margin-top:14px">EDITORIAL NOTES<
 // ─────────────────────────────────────────────────────────────────────────────
 // ANALYZE — streaming  (#11)
 // ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Triggers a streaming Claude analysis for the active freeform (non-project) scene.
+ *
+ * Guards: returns early if `scene().desc` is empty, or opens Settings if the
+ * Claude key is absent. Clears `sc.result` and `sc.layerData` before the call.
+ *
+ * Sends `anthropic:analyze` via `window.soundmap.analyzeScene()` with the scene
+ * description, optional frame range and fps, style constraints, editor notes,
+ * and `CLAUDE_SYSTEM` as the system prompt. Stream deltas arrive over the
+ * `anthropic:stream` IPC event, accumulate in the module-level `activeAnalyzeText`,
+ * and are shown in #stream-preview (last 120 chars).
+ *
+ * On success, sets `sc.result` to the parsed Claude JSON object and switches
+ * the UI to results mode. On failure, calls `showErr()` with a user-friendly
+ * message. Never returns a value.
+ */
 async function _analyzeScene() {
   saveCurrentFormToScene();
   const sc = scene();
@@ -1203,9 +1294,9 @@ async function genEL(i) {
     ? (fr.end - fr.start) / fr.fps
     : null;
   const duration = seconds != null
-    ? Math.max(EL_DURATION_MIN, Math.min(EL_DURATION_MAX, seconds))
-    : 5;
-  const influence = parseFloat(document.getElementById('el-influence').value) || 0.3;
+    ? Math.max(ELEVENLABS_DURATION_MIN_S, Math.min(ELEVENLABS_DURATION_MAX_S, seconds))
+    : ELEVENLABS_DURATION_FALLBACK_S;
+  const influence = parseFloat(document.getElementById('el-influence').value) || EL_INFLUENCE_DEFAULT;
 
   if (!sc.layerData[i]) sc.layerData[i] = {};
   sc.layerData[i].el = { status: 'generating' };
@@ -1418,16 +1509,57 @@ function friendlyError(codeOrReason) {
   return 'Something went wrong — please try again';
 }
 
-function showToast(msg, duration = 4000) {
+// ── Export progress overlay ───────────────────────────────────────────────────
+
+function showExportProgress(label, { indeterminate = false } = {}) {
+  exportCancelled = false;
+  document.getElementById('ep-title').textContent = label.toUpperCase();
+  const bar = document.getElementById('ep-bar');
+  bar.style.width = '0%';
+  bar.style.transition = indeterminate ? 'none' : 'width 0.25s ease';
+  document.getElementById('ep-detail').textContent = '';
+  document.getElementById('export-progress-modal').classList.add('open');
+}
+
+function updateExportProgress(current, total, detail = '') {
+  const pct = total > 0 ? Math.round((current / total) * 100) : 0;
+  document.getElementById('ep-bar').style.width = pct + '%';
+  document.getElementById('ep-detail').textContent = detail;
+}
+
+function hideExportProgress() {
+  document.getElementById('export-progress-modal').classList.remove('open');
+}
+
+function cancelExport() {
+  exportCancelled = true;
+  window.soundmap.cancelExport().catch(() => {});
+  hideExportProgress();
+  showToast('Export cancelled');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+function showToast(msg, duration = 4000, action = null) {
   let toast = document.getElementById('sm-toast');
   if (!toast) {
     toast = document.createElement('div');
     toast.id = 'sm-toast';
-    toast.style.cssText = 'position:fixed;bottom:20px;right:20px;background:#2a2a2a;color:#c0c0c0;padding:8px 14px;border-radius:4px;font-size:11px;letter-spacing:1px;z-index:9999;display:none;font-family:var(--font-mono);border:1px solid #444';
+    toast.style.cssText = 'position:fixed;bottom:20px;right:20px;background:#2a2a2a;color:#c0c0c0;padding:8px 14px;border-radius:4px;font-size:11px;letter-spacing:1px;z-index:9999;display:none;font-family:var(--font-mono);border:1px solid #444;align-items:center;gap:10px;max-width:420px';
     document.body.appendChild(toast);
   }
-  toast.textContent = msg;
-  toast.style.display = 'block';
+  toast.innerHTML = '';
+  const span = document.createElement('span');
+  span.textContent = msg;
+  toast.appendChild(span);
+  if (action) {
+    const btn = document.createElement('button');
+    btn.textContent = action.label;
+    btn.style.cssText = 'background:none;border:1px solid #666;color:#aaa;font-family:var(--font-mono);font-size:9px;letter-spacing:1px;padding:2px 8px;border-radius:2px;cursor:pointer;flex-shrink:0';
+    btn.onclick = action.onClick;
+    toast.appendChild(btn);
+  }
+  toast.style.display = action ? 'flex' : 'block';
   clearTimeout(toast._timer);
   toast._timer = setTimeout(() => { toast.style.display = 'none'; }, duration);
 }
@@ -1622,7 +1754,14 @@ function renderSceneList() {
       info.appendChild(tags);
     }
 
-    card.append(dot, info);
+    const renameBtn = document.createElement('button');
+    renameBtn.className = 'sc-rename-btn';
+    renameBtn.title = 'Rename scene';
+    renameBtn.textContent = '✎';
+    renameBtn.dataset.action     = 'rename-scene';
+    renameBtn.dataset.sceneIndex = String(i);
+
+    card.append(dot, info, renameBtn);
 
     if (sc.enriching) {
       const enrichBadge = document.createElement('div');
@@ -2141,6 +2280,17 @@ async function confirmImport() {
 // Queue runs in main.js; renderer sends a batch then reacts to progress events.
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Dispatches unenriched scenes to the main-process enrichment queue.
+ *
+ * Collects all non-removed scenes in `S.scenes` that have no `soundscapeTags`,
+ * are not currently flagged `enriching`, and have not previously failed enrichment.
+ * Each is mapped to `{ id, heading, actionText }` (falls back to `sc.desc` when
+ * `sc.actionText` is undefined) and sent via `window.soundmap.queueEnrichment()`.
+ *
+ * Does nothing if `S.projectMode` is false. Does not update scene state directly;
+ * enrichment results arrive asynchronously via `handleEnrichProgress()`.
+ */
 function runEnrichmentQueue() {
   if (!S.projectMode) return;
   const toEnrich = S.scenes
@@ -2242,6 +2392,22 @@ function buildBriefPrompt(sceneObj, userDesc) {
 }
 // END_BUILD_BRIEF_PROMPT
 
+/**
+ * Triggers a streaming Claude analysis for the active scene in project/script mode.
+ *
+ * Differs from `_analyzeScene()` in four ways:
+ * 1. Uses `CLAUDE_SYSTEM_SCRIPT` (the base system prompt extended with screenplay-
+ *    context instructions) rather than `CLAUDE_SYSTEM`.
+ * 2. Builds the scene prompt via `buildBriefPrompt(sc, sc.desc)`, which packages
+ *    the scene's heading, setting, action text, soundscape tags, mood, frame range,
+ *    and editor notes into a structured block.
+ * 3. Advances a `not_started` scene to `in_progress` and records `sc.createdAt`.
+ * 4. On success, persists the result to both `sc.result` (for immediate rendering)
+ *    and `sc.brief` (for project persistence), marks the project dirty, and
+ *    triggers an auto-save.
+ *
+ * Opens Settings if the Claude key is absent. Never returns a value.
+ */
 // Override analyze() for script mode
 async function analyzeScriptScene() {
   saveWorkspaceToScene();
@@ -2783,11 +2949,17 @@ async function confirmPDFExport() {
   }
 
   const project = { ...(S.projectData || {}), scenes: S.scenes, includeAll };
+  showExportProgress('Exporting PDF');
   const res = await window.projectAPI.exportBriefReport(project);
-  if (res?.cancelled) return;
+  hideExportProgress();
+  if (exportCancelled || res?.cancelled) return;
   if (res?.success) {
-    const filename = res.path ? res.path.split('/').pop() : 'brief';
-    showToast(`Brief exported to ${filename}`);
+    const filePath = res.path || '';
+    const filename = filePath.split('/').pop() || 'brief.pdf';
+    showToast(`Exported: ${filename}`, 6000, {
+      label: 'REVEAL',
+      onClick: () => window.soundmap.showInFolder(filePath),
+    });
   } else {
     showToast('Export failed — check console for details.');
   }
@@ -2796,11 +2968,17 @@ async function confirmPDFExport() {
 async function exportCSV() {
   closeExportMenu();
   const project = { ...(S.projectData || {}), scenes: S.scenes };
+  showExportProgress('Exporting CSV', { indeterminate: true });
   const res = await window.projectAPI.exportSpottingLog(project);
-  if (res?.cancelled) return;
+  hideExportProgress();
+  if (exportCancelled || res?.cancelled) return;
   if (res?.success) {
-    const filename = res.path ? res.path.split('/').pop() : 'log';
-    showToast(`Spotting log exported to ${filename}`);
+    const filePath = res.path || '';
+    const filename = filePath.split('/').pop() || 'spotting-log.csv';
+    showToast(`Exported: ${filename}`, 6000, {
+      label: 'REVEAL',
+      onClick: () => window.soundmap.showInFolder(filePath),
+    });
   } else {
     showToast('CSV export failed — check console for details.');
   }
@@ -2919,6 +3097,7 @@ function handleV3ActionClick(event) {
     case 'export-scene-txt':     exportSceneTxt(); break;
     case 'export-single-pdf':    closeExportMenu(); doExport(); break;
     case 'close-export-menu':    closeExportMenu(); break;
+    case 'cancel-export':        cancelExport(); break;
     case 'confirm-import':       confirmImport(); break;
     case 'close-import-modal':   closeImportModal(); break;
     case 'apply-reimport':       applyReimport(); break;

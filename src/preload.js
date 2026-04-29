@@ -49,6 +49,18 @@ contextBridge.exposeInMainWorld('soundmap', {
   projectLoad:       (filePath)           => ipcRenderer.invoke('project:load', filePath),
   projectListRecent: ()                   => ipcRenderer.invoke('project:list-recent'),
 
+  // Export control
+  cancelExport:          ()         => ipcRenderer.invoke('export:cancel'),
+  showInFolder:          (filePath) => ipcRenderer.invoke('shell:showInFolder', filePath),
+  onExportPDFProgress:   (cb)       => {
+    ipcRenderer.removeAllListeners('export:pdf-progress');
+    ipcRenderer.on('export:pdf-progress', (_, payload) => cb(payload));
+  },
+  onExportAudioProgress: (cb)       => {
+    ipcRenderer.removeAllListeners('export:audio-progress');
+    ipcRenderer.on('export:audio-progress', (_, payload) => cb(payload));
+  },
+
   // Scene enrichment (v0.3.0)
   enrichScene: (payload) => ipcRenderer.invoke('scene:enrich', payload),
 

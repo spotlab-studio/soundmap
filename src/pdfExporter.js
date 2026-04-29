@@ -295,10 +295,10 @@ const STYLES = {
  * Writes a formatted PDF brief report for the given project.
  * @param {object} project     Full project object (projectName, scenes[], etc.)
  * @param {string} outputPath  Absolute path to write the PDF to
- * @param {{ includeAll?: boolean }} [opts]
- * @returns {Promise<{ success: true, path: string }>}
+ * @param {{ includeAll?: boolean, onProgress?: Function, isCancelled?: Function }} [opts]
+ * @returns {Promise<{ success: true, path: string } | { success: false, cancelled: true }>}
  */
-async function exportBriefReport(project, outputPath, { includeAll = false } = {}) {
+async function exportBriefReport(project, outputPath, { includeAll = false, onProgress, isCancelled } = {}) {
   const allScenes = project.scenes || [];
   const scenes = includeAll ? allScenes : allScenes.filter(sc => sc.status === 'complete');
 
@@ -310,10 +310,15 @@ async function exportBriefReport(project, outputPath, { includeAll = false } = {
       alignment: 'center', margin: [0, 80, 0, 0],
     }));
   } else {
-    scenes.forEach((scene, idx) => {
-      content.push(buildScene(scene, idx === scenes.length - 1));
-    });
+    for (let idx = 0; idx < scenes.length; idx++) {
+      if (isCancelled?.()) return { success: false, cancelled: true };
+      content.push(buildScene(scenes[idx], idx === scenes.length - 1));
+      onProgress?.({ current: idx + 1, total: scenes.length, sceneName: scenes[idx].heading || '' });
+      await new Promise(r => setImmediate(r));
+    }
   }
+
+  if (isCancelled?.()) return { success: false, cancelled: true };
 
   const docDef = {
     pageSize:    'A4',

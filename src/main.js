@@ -25,12 +25,26 @@ async function getPdfParse() {
   return pdfParse;
 }
 
-// ── Numeric constants ─────────────────────────────────────────────────────────
-const SFXSCOUT_TIMEOUT_MS   = 4000;
-const CLAUDE_MAX_TOKENS     = 2400;
-const EL_DURATION_MIN       = 0.5;
-const EL_DURATION_MAX       = 22;
-const ENRICH_INTER_CALL_MS  = 300;
+// ── Constants ─────────────────────────────────────────────────────────────────
+const SFXSCOUT_TIMEOUT_MS      = 4000;   // max ms for SFXScout CLI child process before it is killed
+const API_FETCH_TIMEOUT_MS     = 30000;  // ElevenLabs HTTP timeout; audio gen is fast so 30s is plenty
+const KEY_VALIDATE_TIMEOUT_MS  = 8000;   // timeout for key-validation pings to Anthropic / ElevenLabs
+const BRIEF_STREAM_TIMEOUT_MS  = 90000;  // generous limit for streaming brief generation; allows slow Sonnet responses
+const ENRICH_TIMEOUT_MS        = 60000;  // per-scene enrich timeout; Haiku is fast but may queue at rate limits
+const CLAUDE_MAX_TOKENS        = 2400;   // max output tokens for brief generation; fits a 6-10 layer JSON response
+const ENRICH_MAX_TOKENS        = 300;    // Haiku enrich returns only a small JSON object (tags + mood + layers)
+const PDF_PARSE_MAX_TOKENS     = 8000;   // PDF scene extraction may produce large arrays for long scripts
+const ENRICH_QUEUE_DELAY_MS    = 300;    // 300ms gap between enrichment calls to avoid Anthropic rate limits
+const PDF_CSS_SETTLE_MS        = 300;    // wait for inline styles to apply before printToPDF renders
+const EL_DURATION_MIN          = 0.5;    // ElevenLabs minimum audio duration (API hard lower bound)
+const EL_DURATION_MAX          = 22;     // ElevenLabs maximum audio duration (API hard upper bound)
+const EL_DURATION_FALLBACK_S   = 5;      // default duration when no frame range is set
+const EL_INFLUENCE_DEFAULT     = 0.3;    // default prompt influence when not supplied by the renderer
+const CLAUDE_ENRICH_MODEL      = 'claude-haiku-4-5-20251001'; // fast/cheap model for background tag enrichment
+const CLAUDE_BRIEF_MODEL       = 'claude-sonnet-4-5';          // primary model for full sound design brief generation
+
+// ── Export cancellation state ─────────────────────────────────────────────────
+const exportState = { cancelled: false };
 
 // ── Background enrichment queue ───────────────────────────────────────────────
 // Scenes are enqueued by the renderer after import; processed here so the
@@ -38,6 +52,25 @@ const ENRICH_INTER_CALL_MS  = 300;
 const enrichQueue = [];   // { id, heading, actionText, sender }
 let   enrichQueueActive = false;
 
+/**
+ * Processes the in-memory enrichment queue sequentially until empty.
+ *
+ * Uses the module-level `enrichQueueActive` flag to prevent concurrent runs —
+ * returns immediately if already active. Dequeues items of the form
+ * `{ id, heading, actionText, sender }` one at a time.
+ *
+ * For each item, fires `scene:enrich-progress` back to the renderer via
+ * `sender.send()` (wrapped in try/catch so a destroyed sender is silently ignored):
+ * - `{ id, status: 'enriching' }` before the API call.
+ * - `{ id, status: 'done', enrichment }` on success, where enrichment is
+ *   `{ soundscapeTags: string[], suggestedMood: string, dominantLayers: string[] }`.
+ * - `{ id, status: 'failed', reason: string }` on missing key ('missing_key'),
+ *   non-2xx API response ('API error N'), JSON parse failure ('PARSE_ERROR'),
+ *   or 60 s request timeout ('TIMEOUT').
+ *
+ * Inserts a `ENRICH_QUEUE_DELAY_MS` (300 ms) pause between items when the queue
+ * is non-empty after each call, to rate-limit the Anthropic API.
+ */
 async function drainEnrichQueue() {
   if (enrichQueueActive) return;
   enrichQueueActive = true;
@@ -66,7 +99,7 @@ Return a JSON object with:
 Return ONLY valid JSON. No preamble.`;
 
       const controller = new AbortController();
-      const timeoutId  = setTimeout(() => controller.abort(), 60000);
+      const timeoutId  = setTimeout(() => controller.abort(), ENRICH_TIMEOUT_MS);
 
       try {
         const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -77,8 +110,8 @@ Return ONLY valid JSON. No preamble.`;
             'anthropic-version': '2023-06-01',
           },
           body: JSON.stringify({
-            model: 'claude-haiku-4-5-20251001',
-            max_tokens: 300,
+            model: CLAUDE_ENRICH_MODEL,
+            max_tokens: ENRICH_MAX_TOKENS,
             stream: false,
             messages: [{ role: 'user', content: prompt }],
           }),
@@ -104,7 +137,7 @@ Return ONLY valid JSON. No preamble.`;
       }
 
       if (enrichQueue.length > 0) {
-        await new Promise(r => setTimeout(r, ENRICH_INTER_CALL_MS));
+        await new Promise(r => setTimeout(r, ENRICH_QUEUE_DELAY_MS));
       }
     }
   }
@@ -127,8 +160,19 @@ ipcMain.on('scene:enrich-queue', (event, scenes) => {
 });
 
 // ── JSON extraction utility ───────────────────────────────────────────────────
-// Strips markdown fences, locates the outermost JSON object or array, and
-// parses it. Returns null on any parse failure so callers can return PARSE_ERROR.
+
+/**
+ * Extracts and parses the first complete JSON object or array from a string.
+ *
+ * Strips ` ```json ` and ` ``` ` markdown fences before searching.
+ * Finds the first occurrence of `{` (or `[` for type 'array') and the last
+ * matching closer, then JSON.parses that slice.
+ *
+ * @param {string}              text       - Raw text, potentially with markdown fences.
+ * @param {'object'|'array'}   [type='object'] - Whether to extract an object or array.
+ * @returns {*} The parsed value, or `null` if no valid JSON structure is found
+ *   or JSON.parse throws.
+ */
 function extractJSON(text, type = 'object') {
   const clean = String(text || '').replace(/```json|```/g, '').trim();
   const open  = type === 'array' ? '[' : '{';
@@ -216,6 +260,17 @@ function saveKeys(keys) {
   } catch (e) { console.error('saveKeys:', e); }
 }
 
+/**
+ * Reads and decrypts stored API keys from disk.
+ *
+ * Reads from `keysPath` (`userData/keys.enc`). When macOS Keychain encryption
+ * is available (`safeStorage.isEncryptionAvailable()`), decrypts the file with
+ * `safeStorage.decryptString()` then JSON-parses. On non-macOS or when
+ * encryption is unavailable, reads the file as UTF-8 and JSON-parses directly.
+ *
+ * @returns {{ claude: string, el: string }} The stored keys, or
+ *   `{ claude: '', el: '' }` if the file is absent or any read/parse error occurs.
+ */
 function loadKeys() {
   try {
     if (!fs.existsSync(keysPath)) return { ...EMPTY_KEYS };
@@ -304,7 +359,7 @@ ipcMain.handle('keys:validate', async (_, keys) => {
   if (keys?.claude) {
     try {
       const ctrl = new AbortController();
-      const tid  = setTimeout(() => ctrl.abort(), 8000);
+      const tid  = setTimeout(() => ctrl.abort(), KEY_VALIDATE_TIMEOUT_MS);
       const res  = await fetch('https://api.anthropic.com/v1/models', {
         headers: { 'x-api-key': keys.claude, 'anthropic-version': '2023-06-01' },
         signal: ctrl.signal,
@@ -317,7 +372,7 @@ ipcMain.handle('keys:validate', async (_, keys) => {
   if (keys?.el) {
     try {
       const ctrl = new AbortController();
-      const tid  = setTimeout(() => ctrl.abort(), 8000);
+      const tid  = setTimeout(() => ctrl.abort(), KEY_VALIDATE_TIMEOUT_MS);
       const res  = await fetch('https://api.elevenlabs.io/v1/user', {
         headers: { 'xi-api-key': keys.el },
         signal: ctrl.signal,
@@ -397,7 +452,7 @@ ipcMain.handle('export:pdf', async (event, { html, defaultName }) => {
   });
   await win.loadFile(tmpHtml);
   // Small delay for any inline styles to apply
-  await new Promise(r => setTimeout(r, 300));
+  await new Promise(r => setTimeout(r, PDF_CSS_SETTLE_MS));
   const pdfBuf = await win.webContents.printToPDF({
     printBackground: true,
     margins: { marginType: 'custom', top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 },
@@ -411,9 +466,10 @@ ipcMain.handle('export:pdf', async (event, { html, defaultName }) => {
 });
 
 // ── IPC: Export Audio Folder ──────────────────────────────────────────────────
-ipcMain.handle('export:audio', async (_, files) => {
+ipcMain.handle('export:audio', async (event, files) => {
   const safeFiles = normalizeExportAudioFiles(files);
   if (!safeFiles.length) return { ok: false, reason: 'no_files' };
+  exportState.cancelled = false;
   const { filePaths } = await dialog.showOpenDialog({
     title: 'Choose Folder for Audio Export',
     properties: ['openDirectory', 'createDirectory'],
@@ -422,14 +478,16 @@ ipcMain.handle('export:audio', async (_, files) => {
   if (!filePaths?.length) return { ok: false };
   const dir = filePaths[0];
   let written = 0;
-  for (const f of safeFiles) {
+  for (let i = 0; i < safeFiles.length; i++) {
+    if (exportState.cancelled) break;
+    const f = safeFiles[i];
     try {
       fs.writeFileSync(path.join(dir, f.name), f.buffer);
       written++;
     } catch (e) { console.error('audio export write:', e); }
+    try { event.sender.send('export:audio-progress', { current: i + 1, total: safeFiles.length, name: f.name }); } catch (_) {}
   }
-  shell.openPath(dir);
-  return { ok: true, dir, written };
+  return { ok: true, dir, written, cancelled: exportState.cancelled && written < safeFiles.length };
 });
 
 // ── IPC: Export SFX File ──────────────────────────────────────────────────────
@@ -468,7 +526,7 @@ ipcMain.handle('anthropic:analyze', async (event, payload) => {
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 90000);
+  const timeoutId = setTimeout(() => controller.abort(), BRIEF_STREAM_TIMEOUT_MS);
   let streamText = '';
 
   try {
@@ -480,7 +538,7 @@ ipcMain.handle('anthropic:analyze', async (event, payload) => {
         'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify({
-        model: 'claude-sonnet-4-5',
+        model: CLAUDE_BRIEF_MODEL,
         max_tokens: CLAUDE_MAX_TOKENS,
         stream: true,
         system: systemPrompt,
@@ -539,12 +597,12 @@ ipcMain.handle('elevenlabs:generate', async (_, payload) => {
   if (!keys.el) return { ok: false, reason: 'missing_key' };
 
   const text = asTrimmedString(payload?.text, 1200);
-  const durationSeconds = clampNumber(payload?.durationSeconds, EL_DURATION_MIN, EL_DURATION_MAX, 5);
-  const promptInfluence = clampNumber(payload?.promptInfluence, 0, 1, 0.3);
+  const durationSeconds = clampNumber(payload?.durationSeconds, EL_DURATION_MIN, EL_DURATION_MAX, EL_DURATION_FALLBACK_S);
+  const promptInfluence = clampNumber(payload?.promptInfluence, 0, 1, EL_INFLUENCE_DEFAULT);
   if (!text) return { ok: false, reason: 'missing_text' };
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  const timeoutId = setTimeout(() => controller.abort(), API_FETCH_TIMEOUT_MS);
 
   try {
     const res = await fetch('https://api.elevenlabs.io/v1/sound-generation', {
@@ -747,7 +805,7 @@ ipcMain.handle('script:parse-pdf-scenes', async (event, payload) => {
 Auto-number scenes if no explicit numbers are present. Return ONLY valid JSON.`;
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 90000);
+  const timeoutId = setTimeout(() => controller.abort(), BRIEF_STREAM_TIMEOUT_MS);
   let streamText = '';
   try {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -758,8 +816,8 @@ Auto-number scenes if no explicit numbers are present. Return ONLY valid JSON.`;
         'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify({
-        model: 'claude-sonnet-4-5',
-        max_tokens: 8000,
+        model: CLAUDE_BRIEF_MODEL,
+        max_tokens: PDF_PARSE_MAX_TOKENS,
         stream: true,
         system: systemPrompt,
         messages: [{ role: 'user', content: `Parse this screenplay into scenes:\n\n${rawText}` }],
@@ -1082,7 +1140,7 @@ Return a JSON object with:
 Return ONLY valid JSON. No preamble.`;
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 60000);
+  const timeoutId = setTimeout(() => controller.abort(), ENRICH_TIMEOUT_MS);
 
   try {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -1093,8 +1151,8 @@ Return ONLY valid JSON. No preamble.`;
         'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify({
-        model: 'claude-haiku-4-5-20251001',
-        max_tokens: 300,
+        model: CLAUDE_ENRICH_MODEL,
+        max_tokens: ENRICH_MAX_TOKENS,
         stream: false,
         messages: [{ role: 'user', content: prompt }],
       }),
@@ -1120,6 +1178,7 @@ ipcMain.handle('export:spottingLog', async (_, { project } = {}) => {
   if (!project || !Array.isArray(project.scenes)) {
     return { success: false, error: 'invalid_project' };
   }
+  exportState.cancelled = false;
   const safeName = sanitizeFilename(project.projectName, 'soundmap', '_spotting_log.csv');
   const { filePath } = await dialog.showSaveDialog({
     title:       'Export Spotting Log as CSV',
@@ -1127,10 +1186,10 @@ ipcMain.handle('export:spottingLog', async (_, { project } = {}) => {
     filters:     [{ name: 'CSV', extensions: ['csv'] }],
   });
   if (!filePath) return { success: false, cancelled: true };
+  if (exportState.cancelled) return { success: false, cancelled: true };
 
   const csv = csvExporter.exportSpottingLog(project);
   fs.writeFileSync(filePath, csv, 'utf8');
-  shell.openPath(path.dirname(filePath));
   return { success: true, path: filePath };
 });
 
@@ -1198,10 +1257,11 @@ ipcMain.handle('export:sceneTxt', async (_, { project } = {}) => {
 
 // ── IPC: Export PDF Brief Report ──────────────────────────────────────────────
 
-ipcMain.handle('export:briefReport', async (_, { project } = {}) => {
+ipcMain.handle('export:briefReport', async (event, { project } = {}) => {
   if (!project || !Array.isArray(project.scenes)) {
     return { success: false, error: 'invalid_project' };
   }
+  exportState.cancelled = false;
   const includeAll = Boolean(project.includeAll);
   const safeName  = sanitizeFilename(project.projectName, 'soundmap-brief', '') + ' — Sound Brief.pdf';
   const { filePath } = await dialog.showSaveDialog({
@@ -1211,9 +1271,29 @@ ipcMain.handle('export:briefReport', async (_, { project } = {}) => {
   });
   if (!filePath) return { success: false, cancelled: true };
 
-  const result = await pdfExporter.exportBriefReport(project, filePath, { includeAll });
-  if (result.success) shell.openPath(filePath);
+  const result = await pdfExporter.exportBriefReport(project, filePath, {
+    includeAll,
+    onProgress: (p) => { try { event.sender.send('export:pdf-progress', p); } catch (_) {} },
+    isCancelled: () => exportState.cancelled,
+  });
+
+  if (result.cancelled) {
+    try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath); } catch (_) {}
+    return { success: false, cancelled: true };
+  }
+
   return result;
+});
+
+ipcMain.handle('export:cancel', () => {
+  exportState.cancelled = true;
+  return { ok: true };
+});
+
+ipcMain.handle('shell:showInFolder', (_, filePath) => {
+  const safePath = asTrimmedString(filePath, 2000);
+  if (safePath) shell.showItemInFolder(safePath);
+  return { ok: true };
 });
 
 // ── Window ────────────────────────────────────────────────────────────────────
