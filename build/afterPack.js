@@ -30,9 +30,16 @@ exports.default = async function afterPack(context) {
     return;
   }
 
-  console.log(`Signing native module: ${nodeFile}`);
+  // Resolve the exact cert name to avoid ambiguity when multiple Developer ID certs exist.
+  const teamId = process.env.APPLE_TEAM_ID;
+  const identityList = execSync('security find-identity -v -p codesigning').toString();
+  const pattern = new RegExp(`"(Developer ID Application[^"]*${teamId ? teamId : ''}[^"]*)"`);
+  const match = identityList.match(pattern);
+  const identity = match ? match[1] : 'Developer ID Application';
+
+  console.log(`Signing native module with identity: ${identity}`);
   execSync(
-    `codesign --force --sign "Developer ID Application" --timestamp --options runtime "${nodeFile}"`,
+    `codesign --force --sign "${identity}" --timestamp --options runtime "${nodeFile}"`,
     { stdio: 'inherit' }
   );
   console.log('Native module signed.');
