@@ -18,6 +18,7 @@ function makeScene(overrides = {}) {
     soundscapeTags: [],
     frameRange:     { start: null, end: null, fps: null },
     notes:          '',
+    brief:          null,
     ...overrides,
   };
 }
@@ -56,24 +57,23 @@ describe('exportSpottingLog', () => {
     assert.equal(typeof csv, 'string');
   });
 
-  test('first row is the header with 14 columns', () => {
+  test('first row is the header with 13 columns in spec order', () => {
     const rows = parseCsv(exportSpottingLog(makeProject([makeScene()])));
     const header = rows[0];
-    assert.equal(header.length, 14, `Expected 14 columns, got ${header.length}: ${header}`);
-    assert.equal(header[0],  'Scene #');
+    assert.equal(header.length, 13, `Expected 13 columns, got ${header.length}: ${header}`);
+    assert.equal(header[0],  'Scene Number');
     assert.equal(header[1],  'Heading');
     assert.equal(header[2],  'INT/EXT');
     assert.equal(header[3],  'Location');
     assert.equal(header[4],  'Time of Day');
-    assert.equal(header[5],  'Status');
-    assert.equal(header[6],  'Tags');
-    assert.equal(header[7],  'Frame In');
-    assert.equal(header[8],  'Frame Out');
-    assert.equal(header[9],  'FPS');
-    assert.equal(header[10], 'Timecode In');
-    assert.equal(header[11], 'Timecode Out');
-    assert.equal(header[12], 'Duration');
-    assert.equal(header[13], 'Notes');
+    assert.equal(header[5],  'Start Frame');
+    assert.equal(header[6],  'End Frame');
+    assert.equal(header[7],  'FPS');
+    assert.equal(header[8],  'Duration (seconds)');
+    assert.equal(header[9],  'Status');
+    assert.equal(header[10], 'Soundscape Tags');
+    assert.equal(header[11], 'Notes');
+    assert.equal(header[12], 'Brief Summary');
   });
 
   test('full project with 3 scenes → 4 rows (header + 3)', () => {
@@ -83,7 +83,7 @@ describe('exportSpottingLog', () => {
       makeScene({ sceneNumber: '3', heading: 'EXT. ROOFTOP - DAY', status: 'complete' }),
     ];
     const rows = parseCsv(exportSpottingLog(makeProject(scenes)));
-    assert.equal(rows.length, 4); // 1 header + 3 scenes
+    assert.equal(rows.length, 4);
   });
 
   test('scene data maps to correct columns', () => {
@@ -96,28 +96,27 @@ describe('exportSpottingLog', () => {
       status:      'complete',
       notes:       'Dark and moody',
     });
-    const rows  = parseCsv(exportSpottingLog(makeProject([scene])));
-    const data  = rows[1];
-    assert.equal(data[0], '7');
-    assert.equal(data[1], 'INT. WAREHOUSE - NIGHT');
-    assert.equal(data[2], 'INT');
-    assert.equal(data[3], 'WAREHOUSE');
-    assert.equal(data[4], 'NIGHT');
-    assert.equal(data[5], 'complete');
-    assert.equal(data[13], 'Dark and moody');
+    const rows = parseCsv(exportSpottingLog(makeProject([scene])));
+    const data = rows[1];
+    assert.equal(data[0],  '7');
+    assert.equal(data[1],  'INT. WAREHOUSE - NIGHT');
+    assert.equal(data[2],  'INT');
+    assert.equal(data[3],  'WAREHOUSE');
+    assert.equal(data[4],  'NIGHT');
+    assert.equal(data[9],  'complete');
+    assert.equal(data[11], 'Dark and moody');
   });
 
-  test('removed scenes are excluded', () => {
+  test('removed scenes are included (export all regardless of status)', () => {
     const scenes = [
       makeScene({ sceneNumber: '1', status: 'complete' }),
       makeScene({ sceneNumber: '2', status: 'removed' }),
       makeScene({ sceneNumber: '3', status: 'not_started' }),
     ];
     const rows = parseCsv(exportSpottingLog(makeProject(scenes)));
-    // header + 2 (scene 1 and 3; scene 2 is removed)
-    assert.equal(rows.length, 3);
+    assert.equal(rows.length, 4); // header + all 3 scenes
     const sceneNums = rows.slice(1).map(r => r[0]);
-    assert.ok(!sceneNums.includes('2'), 'Removed scene should be excluded');
+    assert.deepEqual(sceneNums, ['1', '2', '3']);
   });
 
   test('RFC 4180 — field with comma is quoted', () => {
@@ -131,46 +130,75 @@ describe('exportSpottingLog', () => {
     const csv   = exportSpottingLog(makeProject([scene]));
     assert.ok(csv.includes('"Check ""the"" timing"'), 'Internal quotes should be doubled');
     const rows = parseCsv(csv);
-    assert.equal(rows[1][13], 'Check "the" timing'); // round-trips cleanly
+    assert.equal(rows[1][11], 'Check "the" timing'); // round-trips cleanly
   });
 
-  test('empty frame range → empty timecode and FPS columns', () => {
+  test('empty frame range → empty frame and duration columns', () => {
     const scene = makeScene({ frameRange: { start: null, end: null, fps: null } });
     const rows  = parseCsv(exportSpottingLog(makeProject([scene])));
     const data  = rows[1];
-    assert.equal(data[7],  '',  'Frame In should be empty');
-    assert.equal(data[8],  '',  'Frame Out should be empty');
-    assert.equal(data[9],  '',  'FPS should be empty');
-    assert.equal(data[10], '',  'Timecode In should be empty');
-    assert.equal(data[11], '',  'Timecode Out should be empty');
-    assert.equal(data[12], '',  'Duration should be empty');
+    assert.equal(data[5], '', 'Start Frame should be empty');
+    assert.equal(data[6], '', 'End Frame should be empty');
+    assert.equal(data[7], '', 'FPS should be empty');
+    assert.equal(data[8], '', 'Duration should be empty');
   });
 
-  test('populated frame range → correct timecodes and duration', () => {
-    // 24fps: 0 frames = 00:00:00:00, 48 frames = 00:00:02:00
-    const scene = makeScene({
-      frameRange: { start: 0, end: 48, fps: 24 },
-    });
-    const rows = parseCsv(exportSpottingLog(makeProject([scene])));
-    const data = rows[1];
-    assert.equal(data[7],  '0',            'Frame In');
-    assert.equal(data[8],  '48',           'Frame Out');
-    assert.equal(data[9],  '24',           'FPS');
-    assert.equal(data[10], '00:00:00:00',  'Timecode In');
-    assert.equal(data[11], '00:00:02:00',  'Timecode Out');
-    assert.equal(data[12], '00:00:02:00',  'Duration');
+  test('populated frame range → correct frame values and duration in seconds', () => {
+    const scene = makeScene({ frameRange: { start: 0, end: 48, fps: 24 } });
+    const rows  = parseCsv(exportSpottingLog(makeProject([scene])));
+    const data  = rows[1];
+    assert.equal(data[5], '0',    'Start Frame');
+    assert.equal(data[6], '48',   'End Frame');
+    assert.equal(data[7], '24',   'FPS');
+    assert.equal(data[8], '2.00', 'Duration (seconds): 48 frames / 24 fps = 2.00s');
   });
 
-  test('tags are joined with |', () => {
+  test('duration rounds to 2 decimal places', () => {
+    // 25 frames at 24fps = 1.041666... seconds → 1.04
+    const scene = makeScene({ frameRange: { start: 0, end: 25, fps: 24 } });
+    const rows  = parseCsv(exportSpottingLog(makeProject([scene])));
+    assert.equal(rows[1][8], '1.04');
+  });
+
+  test('tags are joined with | (pipe-separated)', () => {
     const scene = makeScene({ soundscapeTags: ['maritime', 'industrial', 'dawn'] });
     const rows  = parseCsv(exportSpottingLog(makeProject([scene])));
-    assert.equal(rows[1][6], 'maritime|industrial|dawn');
+    assert.equal(rows[1][10], 'maritime|industrial|dawn');
   });
 
-  test('empty tags array → empty tags column', () => {
+  test('empty tags array → empty soundscape tags column', () => {
     const scene = makeScene({ soundscapeTags: [] });
     const rows  = parseCsv(exportSpottingLog(makeProject([scene])));
-    assert.equal(rows[1][6], '');
+    assert.equal(rows[1][10], '');
+  });
+
+  test('brief summary is first SFX layer label', () => {
+    const scene = makeScene({
+      brief: {
+        layers: [
+          { category: 'BG',    label: 'Room Tone' },
+          { category: 'AMB',   label: 'Wind' },
+          { category: 'SFX',   label: 'Door Slam' },
+          { category: 'FOLEY', label: 'Footsteps' },
+        ],
+      },
+    });
+    const rows = parseCsv(exportSpottingLog(makeProject([scene])));
+    assert.equal(rows[1][12], 'Door Slam');
+  });
+
+  test('brief summary is blank when no SFX layer exists', () => {
+    const scene = makeScene({
+      brief: { layers: [{ category: 'BG', label: 'Room Tone' }] },
+    });
+    const rows = parseCsv(exportSpottingLog(makeProject([scene])));
+    assert.equal(rows[1][12], '');
+  });
+
+  test('brief summary is blank when brief is null', () => {
+    const scene = makeScene({ brief: null });
+    const rows  = parseCsv(exportSpottingLog(makeProject([scene])));
+    assert.equal(rows[1][12], '');
   });
 
   test('empty project → header row only', () => {

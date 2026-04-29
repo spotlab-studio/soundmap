@@ -75,14 +75,14 @@ let activeAnalyzeText = '';
 
 function newScene(name) {
   return {
-    id:        'sc_' + Date.now() + '_' + Math.random().toString(36).slice(2,6),
-    name:      name || 'Scene 1',
-    desc:      '',
-    range:     '',
-    fps:       '24',
-    style:     '',
-    result:    null,
-    layerData: {},
+    id:         'sc_' + Date.now() + '_' + Math.random().toString(36).slice(2,6),
+    name:       name || 'Scene 1',
+    desc:       '',
+    fps:        '23.976',
+    style:      '',
+    result:     null,
+    layerData:  {},
+    frameRange: { start: null, end: null, fps: null },
   };
 }
 
@@ -102,6 +102,8 @@ async function init() {
     activeAnalyzeText += text;
     document.getElementById('stream-preview').textContent = activeAnalyzeText.slice(-120);
   });
+
+  window.soundmap.onEnrichProgress(handleEnrichProgress);
 
   const sfxStatus = await window.soundmap.sfxAvailable();
   S.sfxAvailable  = sfxStatus.available;
@@ -129,8 +131,9 @@ init();
 function setupEventHandlers() {
   document.addEventListener('click', handleActionClick);
   document.addEventListener('dblclick', handleActionDoubleClick);
-  document.getElementById('frame-range').addEventListener('input', onFrameRangeChange);
-  document.getElementById('fps').addEventListener('change', onFrameRangeChange);
+  document.getElementById('frame-start').addEventListener('input', onFrameInputChange);
+  document.getElementById('frame-end').addEventListener('input', onFrameInputChange);
+  document.getElementById('fps').addEventListener('change', onFrameInputChange);
   document.getElementById('genre-preset').addEventListener('change', applyPreset);
   document.getElementById('el-influence').addEventListener('input', updateInfluenceLabel);
   document.getElementById('nm-input').addEventListener('keydown', handleNameInputKeydown);
@@ -139,22 +142,57 @@ function setupEventHandlers() {
   updateInfluenceLabel();
 
   // Debounced auto-save on frame range or notes change
-  document.getElementById('frame-range').addEventListener('input', debounce(() => {
+  ['frame-start', 'frame-end'].forEach(id => {
+    document.getElementById(id).addEventListener('input', debounce(() => {
+      saveWorkspaceToScene();
+      triggerAutoSave();
+    }, 1000));
+  });
+  document.getElementById('style-constraints').addEventListener('input', debounce(() => {
     saveWorkspaceToScene();
     triggerAutoSave();
   }, 1000));
-  document.getElementById('style-constraints').addEventListener('input', debounce(() => {
+  document.getElementById('scene-notes').addEventListener('input', debounce(() => {
     saveWorkspaceToScene();
     triggerAutoSave();
   }, 1000));
 
   // Track editing state per-scene to prevent enrichment overwriting active edits
-  ['scene-desc', 'frame-range', 'style-constraints'].forEach(id => {
+  ['scene-desc', 'frame-start', 'frame-end', 'style-constraints', 'scene-notes'].forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
     el.addEventListener('focus', () => { const sc = scene(); if (sc) sc.isEditing = true; });
     el.addEventListener('blur',  () => { const sc = scene(); if (sc) sc.isEditing = false; });
   });
+
+  // Tag field — editing tags should block enrichment from overwriting them
+  const tagsInput = document.getElementById('scene-tags-input');
+  if (tagsInput) {
+    tagsInput.addEventListener('focus', () => {
+      const sc = S.scenes[S.activeScene];
+      if (sc) sc.isEditing = true;
+    });
+    tagsInput.addEventListener('blur', () => {
+      const sc = S.scenes[S.activeScene];
+      if (!sc) return;
+      sc.isEditing = false;
+      const tags = tagsInput.value.split(',').map(t => t.trim()).filter(Boolean);
+      sc.soundscapeTags = tags;
+      const headTags = document.getElementById('scene-heading-tags');
+      if (headTags) {
+        headTags.replaceChildren();
+        tags.forEach(t => {
+          const span = document.createElement('span');
+          span.className = 'sc-tag';
+          span.textContent = t;
+          headTags.appendChild(span);
+        });
+      }
+      renderSceneList();
+      setProjectDirty(true);
+      triggerAutoSave();
+    });
+  }
 }
 
 function handleActionClick(event) {
@@ -487,21 +525,30 @@ function frameToTC(frame, fps) {
 }
 // END_FRAME_TO_TC
 
-function onFrameRangeChange() {
-  const rangeStr = document.getElementById('frame-range').value;
-  const rate     = getFrameRate(document.getElementById('fps').value);
+function onFrameInputChange() {
+  const startVal = document.getElementById('frame-start').value;
+  const endVal   = document.getElementById('frame-end').value;
+  const fpsKey   = document.getElementById('fps').value;
   const disp     = document.getElementById('tc-display');
-  const info     = parseFrameRange(rangeStr, rate);
   const sc       = scene();
-  if (info) {
-    const fpsNum = info.rate.exact;
-    disp.textContent = `IN ${frameToTC(info.start, fpsNum)}  OUT ${frameToTC(info.end, fpsNum)}  DUR ${info.durationTc}`;
-    if (sc) sc.frameRange = { start: info.start, end: info.end, fps: fpsNum };
+  const rate     = getFrameRate(fpsKey);
+  const fpsNum   = rate.exact;
+
+  const start = startVal !== '' ? parseInt(startVal, 10) : null;
+  const end   = endVal   !== '' ? parseInt(endVal,   10) : null;
+  const valid = start !== null && end !== null && !isNaN(start) && !isNaN(end) && end > start;
+
+  if (valid) {
+    const frames  = end - start;
+    const seconds = frames / fpsNum;
+    const durTc   = framesToTimecode(frames, rate);
+    disp.textContent = `IN ${frameToTC(start, fpsNum)}  OUT ${frameToTC(end, fpsNum)}  DUR ${durTc}  ·  ${frames}f  ·  ${seconds.toFixed(2)}s`;
+    if (sc) sc.frameRange = { start, end, fps: fpsNum };
   } else {
     disp.textContent = '';
     if (sc) sc.frameRange = { start: null, end: null, fps: null };
   }
-  if (sc) sc.range = rangeStr;
+  if (sc) sc.fps = fpsKey;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -590,20 +637,35 @@ function saveCurrentFormToScene() {
   const sc = scene();
   if (!sc) return;
   if (!S.projectMode) sc.desc = document.getElementById('scene-desc').value;
-  sc.range = document.getElementById('frame-range').value;
   sc.fps   = document.getElementById('fps').value;
   sc.style = document.getElementById('style-constraints').value;
-  if (S.projectMode) sc.notes = sc.style;
+  sc.notes = document.getElementById('scene-notes').value;
+  _syncFrameRangeFromInputs(sc);
+}
+
+function _syncFrameRangeFromInputs(sc) {
+  const startVal = document.getElementById('frame-start').value;
+  const endVal   = document.getElementById('frame-end').value;
+  const fpsKey   = document.getElementById('fps').value;
+  const rate     = getFrameRate(fpsKey);
+  const start    = startVal !== '' ? parseInt(startVal, 10) : null;
+  const end      = endVal   !== '' ? parseInt(endVal,   10) : null;
+  const valid    = start !== null && end !== null && !isNaN(start) && !isNaN(end) && end > start;
+  sc.frameRange  = valid ? { start, end, fps: rate.exact } : { start: null, end: null, fps: null };
+  sc.fps         = fpsKey;
 }
 
 function loadSceneIntoForm(i) {
   const sc = S.scenes[i];
+  const fr = sc.frameRange || {};
   document.getElementById('scene-desc').value          = sc.desc  || '';
-  document.getElementById('frame-range').value         = sc.range || '';
-  document.getElementById('fps').value                 = sc.fps   || '24';
+  document.getElementById('frame-start').value         = fr.start != null ? String(fr.start) : '';
+  document.getElementById('frame-end').value           = fr.end   != null ? String(fr.end)   : '';
+  document.getElementById('fps').value                 = sc.fps   || '23.976';
   document.getElementById('style-constraints').value   = sc.style || '';
+  document.getElementById('scene-notes').value         = sc.notes || '';
   document.getElementById('genre-preset').value        = '';
-  onFrameRangeChange();
+  onFrameInputChange();
   if (sc.result) { renderResults(i); setMode('results'); }
   else setMode('empty');
 }
@@ -797,20 +859,28 @@ async function _analyzeScene() {
   sc.layerData = {};
   setMode('analyzing');
 
-  const rate    = getFrameRate(sc.fps);
-  const info    = parseFrameRange(sc.range, rate);
-  const rateLabel = info?.rate?.dropFrame ? `${info.rate.label} DF` : rate.label;
-  const durNote = info ? `Duration: ${info.seconds.toFixed(2)}s (${info.frames} frames @ ${rateLabel} fps).` : '';
+  const fpsKey  = sc.fps || '23.976';
+  const rate    = getFrameRate(fpsKey);
+  const fr      = sc.frameRange;
+  const hasRange = fr?.start != null && fr?.end != null && fr?.fps;
+  const frames  = hasRange ? fr.end - fr.start : null;
+  const seconds = hasRange ? frames / fr.fps : null;
+  const rateLabel = rate.dropFrame ? `${rate.label} DF` : rate.label;
+  const durNote = hasRange ? `Duration: ${seconds.toFixed(2)}s (${frames} frames @ ${rateLabel} fps).` : '';
+  const rangeStr = hasRange ? `${fr.start}–${fr.end}` : 'full scene';
 
   activeAnalyzeRequestId = 'an_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
   activeAnalyzeText = '';
 
   try {
+    const scenePrompt = sc.notes?.trim()
+      ? `${sc.desc}\n\nEditor notes: ${sc.notes.trim()}`
+      : sc.desc;
     const res = await window.soundmap.analyzeScene({
       requestId: activeAnalyzeRequestId,
-      scene: buildBriefPrompt(null, sc.desc),
-      range: sc.range || 'full scene',
-      fps: sc.fps,
+      scene: buildBriefPrompt(null, scenePrompt),
+      range: rangeStr,
+      fps: fpsKey,
       durationNote: durNote,
       style: sc.style,
       systemPrompt: CLAUDE_SYSTEM,
@@ -1128,9 +1198,13 @@ function addLayer() {
 async function genEL(i) {
   const sc       = scene();
   const layer    = sc.result.layers[i];
-  const rate      = getFrameRate(sc.fps);
-  const info      = parseFrameRange(sc.range, rate);
-  const duration = info ? Math.max(EL_DURATION_MIN, Math.min(EL_DURATION_MAX, info.seconds)) : 5;
+  const fr       = sc.frameRange;
+  const seconds  = (fr?.start != null && fr?.end != null && fr?.fps)
+    ? (fr.end - fr.start) / fr.fps
+    : null;
+  const duration = seconds != null
+    ? Math.max(EL_DURATION_MIN, Math.min(EL_DURATION_MAX, seconds))
+    : 5;
   const influence = parseFloat(document.getElementById('el-influence').value) || 0.3;
 
   if (!sc.layerData[i]) sc.layerData[i] = {};
@@ -1460,6 +1534,7 @@ function getFilteredScenes() {
     if (sc.status === 'removed') return acc; // removed scenes rendered separately
     const matchText = !text || [
       sc.location  || '',
+      sc.heading   || '',
       sc.timeOfDay || '',
       String(sc.sceneNumber || i + 1),
     ].some(s => s.toLowerCase().includes(text));
@@ -1477,9 +1552,7 @@ function renderSceneList() {
   const all      = S.scenes;
   const filtered = getFilteredScenes();
   const active   = all.filter(s => s.status !== 'removed');
-  const complete = active.filter(s => s.status === 'complete').length;
-  const remaining = active.length - complete;
-  count.textContent = `${active.length} scenes · ${complete} complete · ${remaining} remaining`;
+  count.textContent = `${filtered.length} of ${active.length} scenes`;
 
   body.replaceChildren();
 
@@ -1556,7 +1629,7 @@ function renderSceneList() {
       enrichBadge.className = 'sc-badge-enriching';
       enrichBadge.textContent = 'ENRICHING…';
       card.appendChild(enrichBadge);
-    } else if (sc.enrichFailed) {
+    } else if (sc.enrichmentFailed) {
       const failBadge = document.createElement('div');
       failBadge.className = 'sc-badge-failed';
       failBadge.textContent = 'RETRY';
@@ -1624,13 +1697,12 @@ function switchScriptScene(i) {
 function saveWorkspaceToScene() {
   const sc = S.scenes[S.activeScene];
   if (!sc) return;
-  sc.range = document.getElementById('frame-range').value;
-  sc.fps   = document.getElementById('fps').value;
-  sc.notes = document.getElementById('style-constraints').value;
-  sc.style = sc.notes; // keep legacy field in sync
+  sc.style = document.getElementById('style-constraints').value;
+  sc.notes = document.getElementById('scene-notes').value;
   if (!S.projectMode) {
     sc.desc = document.getElementById('scene-desc').value;
   }
+  _syncFrameRangeFromInputs(sc);
 }
 
 function loadScriptSceneIntoWorkspace(i) {
@@ -1654,6 +1726,13 @@ function loadScriptSceneIntoWorkspace(i) {
     headTags.appendChild(tag);
   });
 
+  // Tag edit input — pre-fill from scene; don't overwrite if user has focus
+  const tagsInput = document.getElementById('scene-tags-input');
+  if (tagsInput && document.activeElement !== tagsInput) {
+    tagsInput.value = (sc.soundscapeTags || []).join(', ');
+    tagsInput.style.display = '';
+  }
+
   // Action text block
   const actionBlock   = document.getElementById('action-text-block');
   const actionContent = document.getElementById('action-text-content');
@@ -1674,11 +1753,15 @@ function loadScriptSceneIntoWorkspace(i) {
     : (sc.desc || sc.heading || '');
 
   // Frame range, fps, style/notes
-  document.getElementById('frame-range').value       = sc.range || '';
-  document.getElementById('fps').value               = sc.fps   || '23.976';
-  document.getElementById('style-constraints').value = sc.notes || '';
+  const fr = sc.frameRange || {};
+  const projectFps = S.projectData?.fps ? String(S.projectData.fps) : '23.976';
+  document.getElementById('frame-start').value       = fr.start != null ? String(fr.start) : '';
+  document.getElementById('frame-end').value         = fr.end   != null ? String(fr.end)   : '';
+  document.getElementById('fps').value               = sc.fps || projectFps;
+  document.getElementById('style-constraints').value = sc.style || '';
+  document.getElementById('scene-notes').value       = sc.notes || '';
   document.getElementById('genre-preset').value      = '';
-  onFrameRangeChange();
+  onFrameInputChange();
 
   // Mark complete button
   const mcBtn = document.getElementById('mark-complete-btn');
@@ -2022,6 +2105,9 @@ async function applyReimport() {
     loadScriptSceneIntoWorkspace(firstActive);
   }
   triggerAutoSave();
+
+  // Enrich newly added / updated scenes
+  runEnrichmentQueue();
 }
 
 async function confirmImport() {
@@ -2051,79 +2137,59 @@ async function confirmImport() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// BACKGROUND ENRICHMENT PASS  (Step 9)
+// BACKGROUND ENRICHMENT QUEUE  (Step 9)
+// Queue runs in main.js; renderer sends a batch then reacts to progress events.
 // ─────────────────────────────────────────────────────────────────────────────
 
-let enrichmentRunning        = false;
-let enrichmentNeedsRestart   = false;
+function runEnrichmentQueue() {
+  if (!S.projectMode) return;
+  const toEnrich = S.scenes
+    .filter(sc =>
+      sc.status !== 'removed' &&
+      !sc.soundscapeTags?.length &&
+      !sc.enriching &&
+      !sc.enrichmentFailed,
+    )
+    .map(sc => ({ id: sc.id, heading: sc.heading, actionText: sc.actionText ?? sc.desc ?? '' }));
+  if (toEnrich.length) window.soundmap.queueEnrichment(toEnrich);
+}
 
-/**
- * Processes all unenriched script scenes sequentially, calling
- * window.soundmap.enrichScene() for each one to populate soundscapeTags,
- * suggestedMood, and dominantLayers on the scene object.
- *
- * Runs one scene at a time with a 400 ms yield between calls to avoid
- * rate-limiting. Skips scenes that are already enriched, currently enriching,
- * or have already failed. Skips scenes being actively edited (sc.isEditing).
- * Re-entrant calls are no-ops (guarded by the enrichmentRunning flag).
- *
- * Side effects: mutates scene objects in S.scenes; calls renderSceneList()
- * and loadScriptSceneIntoWorkspace() after each successful enrichment.
- */
-async function runEnrichmentQueue() {
-  if (enrichmentRunning) { enrichmentNeedsRestart = true; return; }
-  enrichmentRunning      = true;
-  enrichmentNeedsRestart = false;
-  // Process scenes one at a time (low priority)
-  for (let i = 0; i < S.scenes.length; i++) {
-    const sc = S.scenes[i];
-    if (!S.projectMode) break;
-    if (sc.soundscapeTags?.length) continue; // already enriched
-    if (sc.enriching) continue;              // already in progress (double-queue guard)
-    if (sc.enrichFailed) continue;           // failed — wait for explicit retry
+function handleEnrichProgress({ id, status, enrichment }) {
+  const idx = S.scenes.findIndex(s => s.id === id);
+  if (idx === -1) return;
+  const sc = S.scenes[idx];
 
+  if (status === 'enriching') {
     sc.enriching = true;
-    renderSceneList();
-
-    try {
-      const res = await window.soundmap.enrichScene({ heading: sc.heading, actionText: sc.actionText ?? sc.desc ?? '' });
-      sc.enriching = false;
-      if (res.ok && res.enrichment) {
-        if (sc.isEditing) { renderSceneList(); continue; } // skip if user is actively editing this scene
-        sc.soundscapeTags = res.enrichment.soundscapeTags || [];
-        sc.suggestedMood  = res.enrichment.suggestedMood  || '';
-        sc.dominantLayers = res.enrichment.dominantLayers || [];
-        // Refresh list + heading block if this is the active scene
-        renderSceneList();
-        if (i === S.activeScene) loadScriptSceneIntoWorkspace(i);
-      } else {
-        sc.enrichFailed = true;
-        renderSceneList();
-      }
-    } catch (err) {
-      console.warn('Enrichment failed for scene:', sc.heading, err);
-      sc.enriching   = false;
-      sc.enrichFailed = true;
+    sc.enrichmentFailed = false;
+  } else if (status === 'done') {
+    sc.enriching = false;
+    if (enrichment && !sc.isEditing) {
+      sc.soundscapeTags = enrichment.soundscapeTags || [];
+      sc.suggestedMood  = enrichment.suggestedMood  || '';
+      sc.dominantLayers = enrichment.dominantLayers || [];
       renderSceneList();
+      if (idx === S.activeScene) loadScriptSceneIntoWorkspace(idx);
+      return;
     }
-    // Small yield between calls to avoid rate limits
-    await new Promise(r => setTimeout(r, 400));
+  } else {
+    sc.enriching = false;
+    sc.enrichmentFailed = true;
   }
-  enrichmentRunning = false;
-  if (enrichmentNeedsRestart) {
-    enrichmentNeedsRestart = false;
-    runEnrichmentQueue();
-  }
+
+  renderSceneList();
 }
 
 function retryEnrichScene(sceneId) {
   const sc = S.scenes.find(s => s.id === sceneId);
   if (!sc) return;
-  sc.enrichFailed = false;
-  sc.enriching    = false;
-  // Move to front of queue by temporarily marking other unenriched scenes as enriching=false
-  // The queue will pick it up naturally on next run since enrichFailed is cleared.
-  runEnrichmentQueue();
+  sc.enrichmentFailed = false;
+  sc.enriching = false;
+  window.soundmap.queueEnrichment([{
+    id: sc.id,
+    heading: sc.heading,
+    actionText: sc.actionText ?? sc.desc ?? '',
+  }]);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2194,10 +2260,15 @@ async function analyzeScriptScene() {
   sc.layerData = {};
   setMode('analyzing');
 
-  const rate     = getFrameRate(sc.fps || '23.976');
-  const info     = parseFrameRange(sc.range, rate);
-  const rateLabel = info?.rate?.dropFrame ? `${info.rate.label} DF` : rate.label;
-  const durNote  = info ? `Duration: ${info.seconds.toFixed(2)}s (${info.frames} frames @ ${rateLabel} fps).` : '';
+  const fpsKey   = sc.fps || '23.976';
+  const rate     = getFrameRate(fpsKey);
+  const fr       = sc.frameRange;
+  const hasRange = fr?.start != null && fr?.end != null && fr?.fps;
+  const frames   = hasRange ? fr.end - fr.start : null;
+  const seconds  = hasRange ? frames / fr.fps : null;
+  const rateLabel = rate.dropFrame ? `${rate.label} DF` : rate.label;
+  const durNote  = hasRange ? `Duration: ${seconds.toFixed(2)}s (${frames} frames @ ${rateLabel} fps).` : '';
+  const rangeStr = hasRange ? `${fr.start}–${fr.end}` : 'full scene';
 
   activeAnalyzeRequestId = 'an_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
   activeAnalyzeText = '';
@@ -2206,8 +2277,8 @@ async function analyzeScriptScene() {
     const res = await window.soundmap.analyzeScene({
       requestId:    activeAnalyzeRequestId,
       scene:        buildBriefPrompt(sc, sc.desc),
-      range:        sc.range || 'full scene',
-      fps:          sc.fps || '23.976',
+      range:        rangeStr,
+      fps:          fpsKey,
       durationNote: durNote,
       style:        '',
       systemPrompt: CLAUDE_SYSTEM_SCRIPT,
@@ -2266,9 +2337,9 @@ function buildProjectPayload() {
     version: '0.3.0',
     lastModified: new Date().toISOString(),
     scenes: S.scenes.map(sc => {
-      // Don't persist transient runtime data (layerData audio blobs, result duplicates)
-      // Exclude legacy desc — canonical data lives in heading + actionText
-      const { layerData, desc, ...rest } = sc; // eslint-disable-line no-unused-vars
+      // Don't persist transient runtime data (layerData audio blobs, result duplicates,
+      // enrichment in-progress flags). Exclude legacy desc — canonical data lives in heading + actionText.
+      const { layerData, desc, enriching, enrichmentFailed, ...rest } = sc; // eslint-disable-line no-unused-vars
       return rest;
     }),
   };
@@ -2280,6 +2351,7 @@ async function saveProjectAs() {
   if (!res.ok) return false;
   S.projectFilePath = res.filePath;
   setProjectDirty(false);
+  showSaveIndicator();
   return true;
 }
 
@@ -2288,7 +2360,12 @@ async function saveProject() {
   if (!S.projectFilePath) { return saveProjectAs(); }
   const project = buildProjectPayload();
   const res = await window.soundmap.projectSave(S.projectFilePath, project);
-  if (res.ok) setProjectDirty(false);
+  if (res.ok) {
+    setProjectDirty(false);
+    showSaveIndicator();
+  } else {
+    throw new Error(res.reason || 'Write failed');
+  }
 }
 
 async function openProject() {
@@ -2304,7 +2381,13 @@ async function newProject() {
   showNewProjectModal();
 }
 
-async function loadRecentProject(filePath) {
+async function loadRecentProject(filePath, exists) {
+  if (!exists) {
+    if (!confirm(`Project not found at:\n${filePath}\n\nRemove it from the recent list?`)) return;
+    try { await window.projectAPI.removeRecent(filePath); } catch (_) {}
+    await renderRecentProjectsInHome();
+    return;
+  }
   const res = await window.soundmap.projectLoad(filePath);
   if (!res.ok) {
     try { await window.projectAPI.removeRecent(filePath); } catch (_) {}
@@ -2520,16 +2603,15 @@ const _debouncedDoSave = debounce(async function() {
   saving = true;
   try {
     await saveProject();
-    showSaveIndicator();
   } catch (err) {
-    showToast('Auto-save failed — check that the project file is accessible');
+    showToast('Auto-save failed — ' + (err.message || 'check that the project file is accessible'));
   } finally {
     saving = false;
   }
 }, AUTOSAVE_DEBOUNCE_MS);
 
 function triggerAutoSave() {
-  if (!S.projectMode || !S.projectFilePath) return;
+  if (!S.projectMode || !S.projectFilePath || saving) return;
   _debouncedDoSave();
 }
 
@@ -2537,7 +2619,7 @@ function triggerAutoSave() {
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === 's') {
     e.preventDefault();
-    saveProject().catch(err => console.error('Save failed:', err));
+    saveProject().catch(err => showToast('Save failed — ' + (err.message || 'unknown error')));
   }
 });
 
@@ -2573,26 +2655,37 @@ async function renderRecentProjectsInHome() {
     return;
   }
   recent.slice(0, 5).forEach(r => {
-    const item    = document.createElement('div');
-    item.className     = 'recent-project-item';
+    const exists = r.exists !== false;
+    const item = document.createElement('div');
+    item.className = 'recent-project-item' + (exists ? '' : ' not-found');
     item.dataset.action   = 'load-recent-project';
     item.dataset.filePath = r.filePath;
+    item.dataset.exists   = String(exists);
 
     const name = document.createElement('div');
     name.className   = 'rp-name';
     name.textContent = r.projectName || 'Untitled';
 
     const pathEl = document.createElement('div');
-    pathEl.className   = 'rp-path';
+    pathEl.className = 'rp-path';
     const p = r.filePath || '';
     pathEl.textContent = p.length > 42 ? '…' + p.slice(-42) : p;
-    pathEl.title       = p;
+    pathEl.title = p;
 
     const dateEl = document.createElement('div');
-    dateEl.className   = 'rp-date';
-    dateEl.textContent = r.openedAt ? formatRecentDate(r.openedAt) : '';
+    dateEl.className = 'rp-date';
+    const dateStr = r.lastModified || r.openedAt;
+    dateEl.textContent = dateStr ? formatRecentDate(dateStr) : '';
 
     item.append(name, pathEl, dateEl);
+
+    if (!exists) {
+      const badge = document.createElement('span');
+      badge.className = 'rp-notfound';
+      badge.textContent = 'NOT FOUND';
+      item.appendChild(badge);
+    }
+
     listEl.appendChild(item);
   });
 }
@@ -2667,12 +2760,29 @@ function closeExportMenu() {
   document.getElementById('export-menu-modal').classList.remove('open');
 }
 
-async function exportPDFReport() {
+function exportPDFReport() {
   closeExportMenu();
-  const completed = S.scenes.filter(sc => sc.status === 'complete');
-  if (!completed.length) { alert('No completed scenes to export.'); return; }
+  const scopeModal = document.getElementById('pdf-scope-modal');
+  const radio = document.getElementById('pdf-scope-complete');
+  if (radio) radio.checked = true;
+  scopeModal.classList.add('open');
+}
 
-  const project = { ...(S.projectData || {}), scenes: S.scenes };
+function closePDFScopeModal() {
+  document.getElementById('pdf-scope-modal').classList.remove('open');
+}
+
+async function confirmPDFExport() {
+  const includeAll = document.getElementById('pdf-scope-all')?.checked ?? false;
+  closePDFScopeModal();
+
+  const check = includeAll ? S.scenes : S.scenes.filter(sc => sc.status === 'complete');
+  if (!check.length) {
+    showToast(includeAll ? 'No scenes to export.' : 'No completed scenes — mark a scene complete first, or choose "All scenes".');
+    return;
+  }
+
+  const project = { ...(S.projectData || {}), scenes: S.scenes, includeAll };
   const res = await window.projectAPI.exportBriefReport(project);
   if (res?.cancelled) return;
   if (res?.success) {
@@ -2802,11 +2912,13 @@ function handleV3ActionClick(event) {
     case 'save-project':        saveProject(); break;
     case 'export-project-menu': openExportMenu(); break;
     case 'export-project':      openExportMenu(); break;
-    case 'export-pdf-report':   exportPDFReport(); break;
-    case 'export-csv':          exportCSV(); break;
-    case 'export-scene-txt':    exportSceneTxt(); break;
-    case 'export-single-pdf':   closeExportMenu(); doExport(); break;
-    case 'close-export-menu':   closeExportMenu(); break;
+    case 'export-pdf-report':    exportPDFReport(); break;
+    case 'confirm-pdf-export':   confirmPDFExport(); break;
+    case 'close-pdf-scope-modal': closePDFScopeModal(); break;
+    case 'export-csv':           exportCSV(); break;
+    case 'export-scene-txt':     exportSceneTxt(); break;
+    case 'export-single-pdf':    closeExportMenu(); doExport(); break;
+    case 'close-export-menu':    closeExportMenu(); break;
     case 'confirm-import':       confirmImport(); break;
     case 'close-import-modal':   closeImportModal(); break;
     case 'apply-reimport':       applyReimport(); break;
@@ -2815,7 +2927,7 @@ function handleV3ActionClick(event) {
     case 'mark-complete':       markSceneComplete(); break;
     case 'filter-status':        onSceneFilterStatus(target.dataset.status || ''); break;
     case 'clear-scene-filter':   clearSceneFilter(); break;
-    case 'load-recent-project':  loadRecentProject(target.dataset.filePath); break;
+    case 'load-recent-project':  loadRecentProject(target.dataset.filePath, target.dataset.exists !== 'false'); break;
     default: break;
   }
 }

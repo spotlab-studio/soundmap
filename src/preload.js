@@ -51,6 +51,13 @@ contextBridge.exposeInMainWorld('soundmap', {
 
   // Scene enrichment (v0.3.0)
   enrichScene: (payload) => ipcRenderer.invoke('scene:enrich', payload),
+
+  // Background enrichment queue — fire-and-forget; progress arrives via onEnrichProgress
+  queueEnrichment: (scenes) => ipcRenderer.send('scene:enrich-queue', scenes),
+  onEnrichProgress: (cb) => {
+    ipcRenderer.removeAllListeners('scene:enrich-progress');
+    ipcRenderer.on('scene:enrich-progress', (_, payload) => cb(payload));
+  },
 });
 
 // ── ProjectStore API (v0.3.0) ─────────────────────────────────────────────────

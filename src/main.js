@@ -26,10 +26,105 @@ async function getPdfParse() {
 }
 
 // ── Numeric constants ─────────────────────────────────────────────────────────
-const SFXSCOUT_TIMEOUT_MS = 4000;
-const CLAUDE_MAX_TOKENS   = 2400;
-const EL_DURATION_MIN     = 0.5;
-const EL_DURATION_MAX     = 22;
+const SFXSCOUT_TIMEOUT_MS   = 4000;
+const CLAUDE_MAX_TOKENS     = 2400;
+const EL_DURATION_MIN       = 0.5;
+const EL_DURATION_MAX       = 22;
+const ENRICH_INTER_CALL_MS  = 300;
+
+// ── Background enrichment queue ───────────────────────────────────────────────
+// Scenes are enqueued by the renderer after import; processed here so the
+// renderer stays fully responsive. Progress events fire per-scene.
+const enrichQueue = [];   // { id, heading, actionText, sender }
+let   enrichQueueActive = false;
+
+async function drainEnrichQueue() {
+  if (enrichQueueActive) return;
+  enrichQueueActive = true;
+
+  while (enrichQueue.length > 0) {
+    const { id, heading, actionText, sender } = enrichQueue.shift();
+
+    const safeSend = (payload) => { try { sender.send('scene:enrich-progress', payload); } catch (_) {} };
+
+    safeSend({ id, status: 'enriching' });
+
+    const keys = loadKeys();
+    if (!keys.claude) {
+      safeSend({ id, status: 'failed', reason: 'missing_key' });
+    } else {
+      const prompt = `Given this scene from a screenplay:
+
+HEADING: ${asTrimmedString(heading, 200)}
+ACTION: ${asTrimmedString(actionText, 4000) || '(no action text)'}
+
+Return a JSON object with:
+- soundscapeTags: array of 3-5 short descriptive tags (e.g. "maritime", "industrial")
+- suggestedMood: one word
+- dominantLayers: array of which layers from ["BG","AMB","SFX","FOLEY","MX"] are likely most prominent
+
+Return ONLY valid JSON. No preamble.`;
+
+      const controller = new AbortController();
+      const timeoutId  = setTimeout(() => controller.abort(), 60000);
+
+      try {
+        const res = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': keys.claude,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model: 'claude-haiku-4-5-20251001',
+            max_tokens: 300,
+            stream: false,
+            messages: [{ role: 'user', content: prompt }],
+          }),
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+
+        if (!res.ok) {
+          safeSend({ id, status: 'failed', reason: `API error ${res.status}` });
+        } else {
+          const data       = await res.json();
+          const text       = data.content?.[0]?.text || '';
+          const enrichment = extractJSON(text);
+          if (enrichment) {
+            safeSend({ id, status: 'done', enrichment });
+          } else {
+            safeSend({ id, status: 'failed', reason: 'PARSE_ERROR' });
+          }
+        }
+      } catch (e) {
+        clearTimeout(timeoutId);
+        safeSend({ id, status: 'failed', reason: e.name === 'AbortError' ? 'TIMEOUT' : (e.message || 'unknown') });
+      }
+
+      if (enrichQueue.length > 0) {
+        await new Promise(r => setTimeout(r, ENRICH_INTER_CALL_MS));
+      }
+    }
+  }
+
+  enrichQueueActive = false;
+}
+
+ipcMain.on('scene:enrich-queue', (event, scenes) => {
+  if (!Array.isArray(scenes)) return;
+  for (const sc of scenes) {
+    if (!sc?.id) continue;
+    enrichQueue.push({
+      id:         asTrimmedString(sc.id, 120),
+      heading:    sc.heading,
+      actionText: sc.actionText,
+      sender:     event.sender,
+    });
+  }
+  drainEnrichQueue().catch(err => console.error('enrichQueue drain error:', err));
+});
 
 // ── JSON extraction utility ───────────────────────────────────────────────────
 // Strips markdown fences, locates the outermost JSON object or array, and
@@ -781,9 +876,14 @@ ipcMain.handle('project:load', async (_, filePath) => {
 ipcMain.handle('project:list-recent', async () => {
   const store  = await getStore();
   const recent = store.get(RECENT_PROJECTS_KEY, []);
-  // Filter out files that no longer exist on disk
-  return recent.filter(r => {
-    try { return fs.existsSync(r.filePath); } catch (_) { return false; }
+  return recent.map(r => {
+    let exists = false;
+    let lastModified = null;
+    try {
+      exists = fs.existsSync(r.filePath);
+      if (exists) lastModified = fs.statSync(r.filePath).mtime.toISOString();
+    } catch (_) {}
+    return { ...r, exists, lastModified };
   });
 });
 
@@ -791,7 +891,9 @@ ipcMain.handle('project:removeRecent', async (_, filePath) => {
   try {
     const safeFilePath = String(filePath || '').trim();
     if (!safeFilePath) return { success: false, error: 'missing_path' };
-    await projectStore.removeRecentProject(safeFilePath);
+    const store = await getStore();
+    const recent = store.get(RECENT_PROJECTS_KEY, []);
+    store.set(RECENT_PROJECTS_KEY, recent.filter(r => r.filePath !== safeFilePath));
     return { success: true };
   } catch (e) {
     return { success: false, error: e.message };
@@ -1018,7 +1120,7 @@ ipcMain.handle('export:spottingLog', async (_, { project } = {}) => {
   if (!project || !Array.isArray(project.scenes)) {
     return { success: false, error: 'invalid_project' };
   }
-  const safeName = sanitizeFilename(project.projectName, 'soundmap', '') + ' — Spotting Log.csv';
+  const safeName = sanitizeFilename(project.projectName, 'soundmap', '_spotting_log.csv');
   const { filePath } = await dialog.showSaveDialog({
     title:       'Export Spotting Log as CSV',
     defaultPath: path.join(os.homedir(), 'Desktop', safeName),
@@ -1100,6 +1202,7 @@ ipcMain.handle('export:briefReport', async (_, { project } = {}) => {
   if (!project || !Array.isArray(project.scenes)) {
     return { success: false, error: 'invalid_project' };
   }
+  const includeAll = Boolean(project.includeAll);
   const safeName  = sanitizeFilename(project.projectName, 'soundmap-brief', '') + ' — Sound Brief.pdf';
   const { filePath } = await dialog.showSaveDialog({
     title:       'Export Sound Brief Report',
@@ -1108,7 +1211,7 @@ ipcMain.handle('export:briefReport', async (_, { project } = {}) => {
   });
   if (!filePath) return { success: false, cancelled: true };
 
-  const result = await pdfExporter.exportBriefReport(project, filePath);
+  const result = await pdfExporter.exportBriefReport(project, filePath, { includeAll });
   if (result.success) shell.openPath(filePath);
   return result;
 });

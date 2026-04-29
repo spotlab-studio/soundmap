@@ -181,7 +181,7 @@ body {
 .pane-label { font-size: 0.56rem; letter-spacing: 1.4px; color: var(--label); margin-bottom: 6px; font-family: var(--font-mono); }
 .pane-hint  { font-size: 0.5rem; letter-spacing: 0.4px; color: var(--muted); margin-top: 4px; }
 
-textarea, input[type=text], input[type=password], select {
+textarea, input[type=text], input[type=number], input[type=password], select {
   background: var(--bg3); border: 1px solid var(--border2); border-radius: 3px;
   color: var(--text2); font-family: var(--font-ui); font-size: 0.86rem;
   padding: 9px 11px; outline: none; width: 100%; transition: border-color 0.15s, background 0.15s;
@@ -192,6 +192,11 @@ select { font-size: 0.75rem; }
 
 .field-row { display: flex; gap: 8px; align-items: flex-end; }
 .field-row > * { flex: 1; }
+
+/* Hide number input spinners */
+input[type=number]::-webkit-inner-spin-button,
+input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+input[type=number] { -moz-appearance: textfield; }
 
 /* Timecode display */
 #tc-display {
@@ -580,6 +585,14 @@ select { font-size: 0.75rem; }
 .sh-label { font-size: 0.46rem; letter-spacing: 1.4px; color: var(--label); font-family: var(--font-mono); margin-bottom: 4px; display: flex; align-items: center; justify-content: space-between; }
 .sh-heading { font-size: 0.84rem; color: var(--text); font-family: var(--font-mono); letter-spacing: 1px; }
 .sh-tags { display: flex; gap: 3px; flex-wrap: wrap; margin-top: 5px; }
+#scene-tags-input {
+  display: none; width: 100%; box-sizing: border-box; margin-top: 6px;
+  background: transparent; border: none; border-bottom: 1px solid var(--border);
+  color: var(--label); font-family: var(--font-mono); font-size: 0.5rem;
+  letter-spacing: 0.5px; padding: 2px 0; outline: none;
+}
+#scene-tags-input:focus { border-bottom-color: var(--dim); color: var(--text2); }
+#scene-tags-input::placeholder { color: var(--dimmer); opacity: 0.6; }
 
 #action-text-block {
   display: none; overflow: hidden;
@@ -624,6 +637,21 @@ select { font-size: 0.75rem; }
   z-index: 200; display: none; align-items: center; justify-content: center;
 }
 #export-menu-modal.open { display: flex; }
+
+/* ── PDF scope modal ── */
+#pdf-scope-modal {
+  position: fixed; inset: 0; background: var(--overlay);
+  z-index: 210; display: none; align-items: center; justify-content: center;
+}
+#pdf-scope-modal.open { display: flex; }
+.scope-option {
+  display: flex; align-items: center; gap: 10px; cursor: pointer;
+  font-size: 0.72rem; color: var(--text2); padding: 6px 0;
+}
+.scope-option input[type=radio] {
+  width: auto; border: none; padding: 0; background: none;
+  accent-color: var(--accent); flex-shrink: 0;
+}
 
 /* ── Import review modal ── */
 #import-modal {
@@ -726,9 +754,15 @@ select { font-size: 0.75rem; }
   cursor: pointer; transition: background 0.15s;
 }
 .recent-project-item:hover { background: var(--bg3); }
+.recent-project-item.not-found { opacity: 0.45; }
 .rp-name { flex: 1; font-size: 0.78rem; color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rp-path { font-size: 0.5rem; color: var(--label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
 .rp-date { font-size: 0.54rem; color: var(--label); flex-shrink: 0; }
+.rp-notfound {
+  font-size: 0.44rem; letter-spacing: 1px; padding: 1px 5px; border-radius: 2px;
+  background: var(--dimmest); color: var(--dim); border: 1px solid var(--border2);
+  font-family: var(--font-mono); flex-shrink: 0; white-space: nowrap;
+}
 
 /* ── Unsaved indicator ── */
 #unsaved-dot {
@@ -823,6 +857,7 @@ select { font-size: 0.75rem; }
         </div>
         <div id="scene-heading-text" class="sh-heading"></div>
         <div id="scene-heading-tags" class="sh-tags"></div>
+        <input id="scene-tags-input" placeholder="soundscape tags (comma-separated)…">
       </div>
 
       <!-- Script action text (collapsible) -->
@@ -839,8 +874,16 @@ select { font-size: 0.75rem; }
 
       <div>
         <div class="pane-label">FRAME RANGE</div>
-        <input id="frame-range" type="text"
-          placeholder="e.g. 1001–1248 or 01:00:00:00–01:00:16:06 or 01:00:00;00–01:00:16;06">
+        <div class="field-row" style="gap:6px">
+          <div>
+            <div style="font-size:0.46rem;letter-spacing:1px;color:var(--label);margin-bottom:4px;font-family:var(--font-mono)">IN</div>
+            <input id="frame-start" type="number" min="0" step="1" placeholder="start frame">
+          </div>
+          <div>
+            <div style="font-size:0.46rem;letter-spacing:1px;color:var(--label);margin-bottom:4px;font-family:var(--font-mono)">OUT</div>
+            <input id="frame-end" type="number" min="0" step="1" placeholder="end frame">
+          </div>
+        </div>
         <div id="tc-display"></div>
       </div>
 
@@ -848,7 +891,7 @@ select { font-size: 0.75rem; }
         <div>
           <div class="pane-label">FPS</div>
           <select id="fps">
-            <option>23.976</option><option>24</option>
+            <option selected>23.976</option><option>24</option>
             <option>25</option><option>29.97</option><option>30</option>
           </select>
         </div>
@@ -873,6 +916,13 @@ select { font-size: 0.75rem; }
         <textarea id="style-constraints" rows="2"
           placeholder="e.g. No music — sound design only. Raw, diegetic. Minimal sweetening."
           style="min-height:56px"></textarea>
+      </div>
+
+      <div>
+        <div class="pane-label">EDITOR NOTES</div>
+        <textarea id="scene-notes" rows="3"
+          placeholder="Tone direction, specific sound notes, composer references, anything to steer the brief…"
+          style="min-height:72px"></textarea>
       </div>
 
       <div>
@@ -1039,6 +1089,32 @@ select { font-size: 0.75rem; }
       <button class="btn-generate secondary" data-action="export-single-pdf">CURRENT SCENE PDF</button>
     </div>
     <button class="btn-cancel" data-action="close-export-menu" style="width:100%">CLOSE</button>
+  </div>
+</div>
+
+<!-- PDF Scope Modal -->
+<div id="pdf-scope-modal">
+  <div class="modal" style="width:320px">
+    <div class="modal-hd">
+      <span class="modal-title">PDF BRIEF REPORT</span>
+      <button class="modal-x" data-action="close-pdf-scope-modal">✕</button>
+    </div>
+    <div style="margin-bottom:18px">
+      <div class="mlabel" style="margin-bottom:10px">INCLUDE SCENES</div>
+      <label class="scope-option">
+        <input type="radio" name="pdf-scope" id="pdf-scope-complete" value="complete" checked>
+        <span>Completed scenes only</span>
+      </label>
+      <label class="scope-option">
+        <input type="radio" name="pdf-scope" id="pdf-scope-all" value="all">
+        <span>All scenes</span>
+      </label>
+      <div class="pane-hint" style="margin-top:10px">Scenes without a generated brief will show a placeholder.</div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-save" data-action="confirm-pdf-export">GENERATE PDF</button>
+      <button class="btn-cancel" data-action="close-pdf-scope-modal">CANCEL</button>
+    </div>
   </div>
 </div>
 

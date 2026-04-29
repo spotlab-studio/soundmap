@@ -5,12 +5,10 @@
 // spotting-log string. No I/O, no Electron deps. Caller handles writing.
 // ─────────────────────────────────────────────────────────────────────────────
 
-const { framesToTimecode } = require('./timecode');
-
 const HEADERS = [
-  'Scene #', 'Heading', 'INT/EXT', 'Location', 'Time of Day',
-  'Status', 'Tags', 'Frame In', 'Frame Out', 'FPS',
-  'Timecode In', 'Timecode Out', 'Duration', 'Notes',
+  'Scene Number', 'Heading', 'INT/EXT', 'Location', 'Time of Day',
+  'Start Frame', 'End Frame', 'FPS', 'Duration (seconds)',
+  'Status', 'Soundscape Tags', 'Notes', 'Brief Summary',
 ];
 
 /** RFC 4180 — wrap in double-quotes and escape internal quotes by doubling. */
@@ -24,12 +22,12 @@ function escapeField(v) {
 
 /**
  * Converts a SoundMap project object to a CSV spotting-log string.
- * Excludes scenes with status 'removed'.
+ * Exports all scenes regardless of status (RFC 4180, CRLF line endings).
  * @param {object} project  Full project object with scenes[].
- * @returns {string}  UTF-8 CSV string (CRLF line endings, RFC 4180).
+ * @returns {string}  UTF-8 CSV string.
  */
 function exportSpottingLog(project) {
-  const scenes = (project.scenes || []).filter(sc => sc.status !== 'removed');
+  const scenes = project.scenes || [];
 
   const rows = scenes.map(sc => {
     const fr  = sc.frameRange || {};
@@ -37,12 +35,15 @@ function exportSpottingLog(project) {
     const frameIn  = fr.start != null ? fr.start : '';
     const frameOut = fr.end   != null ? fr.end   : '';
 
-    const hasRange = fr.start != null && fr.end != null && fps;
-    const tcIn     = hasRange ? framesToTimecode(fr.start, fps) : '';
-    const tcOut    = hasRange ? framesToTimecode(fr.end,   fps) : '';
-    const duration = hasRange ? framesToTimecode(fr.end - fr.start, fps) : '';
+    let duration = '';
+    if (fr.start != null && fr.end != null && fps) {
+      duration = ((fr.end - fr.start) / fps).toFixed(2);
+    }
 
     const tags = Array.isArray(sc.soundscapeTags) ? sc.soundscapeTags.join('|') : '';
+
+    const sfxLayer = sc.brief?.layers?.find(l => l.category === 'SFX');
+    const briefSummary = sfxLayer?.label || '';
 
     return [
       sc.sceneNumber  || '',
@@ -50,15 +51,14 @@ function exportSpottingLog(project) {
       sc.intExt       || '',
       sc.location     || '',
       sc.timeOfDay    || '',
-      sc.status       || '',
-      tags,
       frameIn,
       frameOut,
       fps != null ? fps : '',
-      tcIn,
-      tcOut,
       duration,
+      sc.status       || '',
+      tags,
       sc.notes        || '',
+      briefSummary,
     ];
   });
 
