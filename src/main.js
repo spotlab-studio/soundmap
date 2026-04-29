@@ -373,7 +373,7 @@ ipcMain.handle('anthropic:analyze', async (event, payload) => {
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  const timeoutId = setTimeout(() => controller.abort(), 90000);
   let streamText = '';
 
   try {
@@ -652,7 +652,7 @@ ipcMain.handle('script:parse-pdf-scenes', async (event, payload) => {
 Auto-number scenes if no explicit numbers are present. Return ONLY valid JSON.`;
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  const timeoutId = setTimeout(() => controller.abort(), 90000);
   let streamText = '';
   try {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -980,7 +980,7 @@ Return a JSON object with:
 Return ONLY valid JSON. No preamble.`;
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  const timeoutId = setTimeout(() => controller.abort(), 60000);
 
   try {
     const res = await fetch('https://api.anthropic.com/v1/messages', {

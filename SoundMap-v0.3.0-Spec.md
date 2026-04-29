@@ -231,7 +231,7 @@ At any point, the user can export:
 
 ### Phase 2 — Enrichment & Workflow (v0.3.0-beta)
 - [ ] Background enrichment pass (soundscape tags, mood)
-- [ ] Re-import / script revision handling
+- [x] Re-import / script revision handling (normalizeHeading + Levenshtein ≥ 0.85 fuzzy match; 12 tests)
 - [ ] Frame range → timecode computation
 - [ ] Style/notes field wired into prompt
 - [ ] Auto-save + Cmd+S
@@ -245,6 +245,7 @@ At any point, the user can export:
 - [x] Review & Confirm modal on import
 - [x] Merge/split scene tools (merge ↓, insert +, remove × per row; inline heading edit)
 - [x] Scanned PDF warning (in-modal error state, Confirm button hidden)
+- [x] SFXScout Phase A — URL scheme (↗ OPEN IN SFXSCOUT per layer; `sfxscout://search?q=` via `shell.openExternal`; IPC validates query)
 
 ---
 
