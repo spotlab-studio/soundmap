@@ -1,6 +1,7 @@
-import { frameToTC }   from './timecode.mjs';
-import { debounce }    from './utils.mjs';
-import { mergeScenes } from './scriptMerger.mjs';
+import { frameToTC }              from './timecode.mjs';
+import { debounce }               from './utils.mjs';
+import { mergeScenes }            from './scriptMerger.mjs';
+import { S, state, newScene, scene } from './renderer/state.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CONSTANTS
@@ -57,62 +58,22 @@ Respond ONLY with a JSON object in this exact structure — no preamble, no mark
 Categories: BG=background/room tone, AMB=ambience/environment, SFX=hard effects, FOLEY=foley, MX=music/score
 Aim for 6-10 layers. Be specific, cinematic, production-practical.`;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// STATE
-// ─────────────────────────────────────────────────────────────────────────────
-const S = {
-  keyStatus:    { claude: false, el: false },
-  sessionId:    null,
-  sfxAvailable: false,
-  scenes:       [newScene()],
-  activeScene:  0,
-
-  // v0.3.0 Project state
-  projectMode:       false,   // true when a script/project is loaded
-  projectFilePath:   null,    // path to .soundmap file (null = unsaved)
-  projectData:       null,    // project metadata object
-  projectDirty:      false,   // unsaved changes
-  sceneFilter:       '',      // text search
-  sceneStatusFilter: '',      // '' | 'not_started' | 'in_progress' | 'complete'
-  pendingImport:     null,    // scenes array waiting for confirmation
-  pendingReimport:   null,    // merge result waiting for re-import confirmation
-};
-
-let activeAnalyzeRequestId = null;
-let activeAnalyzeText = '';
-let exportCancelled = false;
-
-Object.defineProperty(window, '_projectDirty', { get: () => S.projectDirty });
-window._triggerAutoSave = triggerAutoSave;
-
-function newScene(name) {
-  return {
-    id:         'sc_' + Date.now() + '_' + Math.random().toString(36).slice(2,6),
-    name:       name || 'Scene 1',
-    desc:       '',
-    fps:        '23.976',
-    style:      '',
-    result:     null,
-    layerData:  {},
-    frameRange: { start: null, end: null, fps: null },
-  };
-}
-
-function scene() { return S.scenes[S.activeScene]; }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // INIT
 // ─────────────────────────────────────────────────────────────────────────────
 async function init() {
+  Object.defineProperty(window, '_projectDirty', { get: () => S.projectDirty });
+  window._triggerAutoSave = triggerAutoSave;
   setupEventHandlers();
   S.keyStatus = await window.soundmap.getKeyStatus();
   updateBadges();
   if (!S.keyStatus.claude) await openSettings();
 
   window.soundmap.onAnalyzeStream(({ requestId, text }) => {
-    if (!requestId || requestId !== activeAnalyzeRequestId) return;
-    activeAnalyzeText += text;
-    document.getElementById('stream-preview').textContent = activeAnalyzeText.slice(-120);
+    if (!requestId || requestId !== state.activeAnalyzeRequestId) return;
+    state.activeAnalyzeText += text;
+    document.getElementById('stream-preview').textContent = state.activeAnalyzeText.slice(-120);
   });
 
   window.soundmap.onEnrichProgress(handleEnrichProgress);
@@ -989,7 +950,7 @@ ${r.editorial_notes ? `<div class="lbl" style="margin-top:14px">EDITORIAL NOTES<
  * Sends `anthropic:analyze` via `window.soundmap.analyzeScene()` with the scene
  * description, optional frame range and fps, style constraints, editor notes,
  * and `CLAUDE_SYSTEM` as the system prompt. Stream deltas arrive over the
- * `anthropic:stream` IPC event, accumulate in the module-level `activeAnalyzeText`,
+ * `anthropic:stream` IPC event, accumulate in the module-level `state.activeAnalyzeText`,
  * and are shown in #stream-preview (last 120 chars).
  *
  * On success, sets `sc.result` to the parsed Claude JSON object and switches
@@ -1019,15 +980,15 @@ async function _analyzeScene() {
   const btn = document.getElementById('generate-btn');
   if (btn) btn.disabled = true;
 
-  activeAnalyzeRequestId = 'an_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-  activeAnalyzeText = '';
+  state.activeAnalyzeRequestId = 'an_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+  state.activeAnalyzeText = '';
 
   try {
     const scenePrompt = sc.notes?.trim()
       ? `${sc.desc}\n\nEditor notes: ${sc.notes.trim()}`
       : sc.desc;
     const res = await window.soundmap.analyzeScene({
-      requestId: activeAnalyzeRequestId,
+      requestId: state.activeAnalyzeRequestId,
       scene: buildBriefPrompt(null, scenePrompt),
       range: rangeStr,
       fps: fpsKey,
@@ -1043,7 +1004,7 @@ async function _analyzeScene() {
   } catch(err) {
     showErr(friendlyError(err.message));
   } finally {
-    activeAnalyzeRequestId = null;
+    state.activeAnalyzeRequestId = null;
     if (btn) btn.disabled = false;
   }
 }
@@ -1572,7 +1533,7 @@ function friendlyError(codeOrReason) {
 // ── Export progress overlay ───────────────────────────────────────────────────
 
 function showExportProgress(label, { indeterminate = false } = {}) {
-  exportCancelled = false;
+  state.exportCancelled = false;
   document.getElementById('ep-title').textContent = label.toUpperCase();
   const bar = document.getElementById('ep-bar');
   bar.style.width = '0%';
@@ -1592,7 +1553,7 @@ function hideExportProgress() {
 }
 
 function cancelExport() {
-  exportCancelled = true;
+  state.exportCancelled = true;
   window.soundmap.cancelExport().catch(() => {});
   hideExportProgress();
   showToast('Export cancelled');
@@ -2514,12 +2475,12 @@ async function analyzeScriptScene() {
   const btn = document.getElementById('generate-btn');
   if (btn) btn.disabled = true;
 
-  activeAnalyzeRequestId = 'an_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-  activeAnalyzeText = '';
+  state.activeAnalyzeRequestId = 'an_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+  state.activeAnalyzeText = '';
 
   try {
     const res = await window.soundmap.analyzeScene({
-      requestId:    activeAnalyzeRequestId,
+      requestId:    state.activeAnalyzeRequestId,
       scene:        buildBriefPrompt(sc, sc.desc),
       range:        rangeStr,
       fps:          fpsKey,
@@ -2538,7 +2499,7 @@ async function analyzeScriptScene() {
   } catch(err) {
     showErr(friendlyError(err.message));
   } finally {
-    activeAnalyzeRequestId = null;
+    state.activeAnalyzeRequestId = null;
     if (btn) btn.disabled = false;
   }
 }
@@ -2856,7 +2817,7 @@ async function confirmPDFExport() {
   showExportProgress('Exporting PDF');
   const res = await window.projectAPI.exportBriefReport(project);
   hideExportProgress();
-  if (exportCancelled || res?.cancelled) return;
+  if (state.exportCancelled || res?.cancelled) return;
   if (res?.success) {
     const filePath = res.path || '';
     const filename = filePath.split('/').pop() || 'brief.pdf';
@@ -2875,7 +2836,7 @@ async function exportCSV() {
   showExportProgress('Exporting CSV', { indeterminate: true });
   const res = await window.projectAPI.exportSpottingLog(project);
   hideExportProgress();
-  if (exportCancelled || res?.cancelled) return;
+  if (state.exportCancelled || res?.cancelled) return;
   if (res?.success) {
     const filePath = res.path || '';
     const filename = filePath.split('/').pop() || 'spotting-log.csv';
