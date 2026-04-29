@@ -134,6 +134,7 @@ function setupEventHandlers() {
   document.getElementById('genre-preset').addEventListener('change', applyPreset);
   document.getElementById('el-influence').addEventListener('input', updateInfluenceLabel);
   document.getElementById('nm-input').addEventListener('keydown', handleNameInputKeydown);
+  document.getElementById('rename-input').addEventListener('keydown', handleRenameInputKeydown);
   document.getElementById('layers').addEventListener('input', handleLayerInput);
   updateInfluenceLabel();
 
@@ -189,6 +190,8 @@ function handleActionClick(event) {
     case 'close-sessions': closeSessions(); break;
     case 'close-name-modal': closeNameModal(); break;
     case 'do-save-session': doSaveSession(); break;
+    case 'close-rename-modal': closeRenameModal(); break;
+    case 'do-rename-scene': doRenameScene(); break;
     case 'switch-scene': switchScene(Number(target.dataset.sceneIndex)); break;
     case 'remove-scene':
       event.stopPropagation();
@@ -227,6 +230,11 @@ function handleActionDoubleClick(event) {
 function handleNameInputKeydown(event) {
   if (event.key === 'Enter') doSaveSession();
   if (event.key === 'Escape') closeNameModal();
+}
+
+function handleRenameInputKeydown(event) {
+  if (event.key === 'Enter') doRenameScene();
+  if (event.key === 'Escape') closeRenameModal();
 }
 
 function handleLayerInput(event) {
@@ -552,9 +560,30 @@ function removeScene(e, i) {
   loadSceneIntoForm(S.activeScene);
 }
 
+let _renameSceneIndex = null;
+
 function renameScene(i) {
-  const name = prompt('Rename scene:', S.scenes[i].name);
-  if (name && name.trim()) { S.scenes[i].name = name.trim(); renderSceneTabs(); }
+  _renameSceneIndex = i;
+  const inp = document.getElementById('rename-input');
+  inp.value = S.scenes[i].name || '';
+  inp.placeholder = S.scenes[i].name || 'Untitled';
+  document.getElementById('rename-modal').classList.add('open');
+  setTimeout(() => { inp.select(); inp.focus(); }, 50);
+}
+
+function closeRenameModal() {
+  document.getElementById('rename-modal').classList.remove('open');
+  _renameSceneIndex = null;
+}
+
+function doRenameScene() {
+  const i    = _renameSceneIndex;
+  const inp  = document.getElementById('rename-input');
+  const name = inp.value.trim() || inp.placeholder || 'Untitled';
+  closeRenameModal();
+  if (i === null || !S.scenes[i]) return;
+  S.scenes[i].name = name;
+  renderSceneTabs();
 }
 
 function saveCurrentFormToScene() {

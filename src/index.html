@@ -449,6 +449,14 @@ select { font-size: 0.75rem; }
 }
 #name-modal.open { display: flex; }
 #name-modal .modal { width: 360px; }
+
+/* ── Rename scene modal ── */
+#rename-modal {
+  position: fixed; inset: 0; background: var(--overlay);
+  z-index: 210; display: none; align-items: center; justify-content: center;
+}
+#rename-modal.open { display: flex; }
+#rename-modal .modal { width: 360px; }
 .sessions-panel {
   width: 480px; max-height: 68vh; background: var(--modal-bg); border: 1px solid var(--border2);
   border-radius: 6px; display: flex; flex-direction: column; overflow: hidden;
@@ -1074,6 +1082,23 @@ select { font-size: 0.75rem; }
     <div class="modal-actions">
       <button class="btn-save" data-action="do-save-session">SAVE</button>
       <button class="btn-cancel" data-action="close-name-modal">CANCEL</button>
+    </div>
+  </div>
+</div>
+
+<div id="rename-modal">
+  <div class="modal">
+    <div class="modal-hd">
+      <span class="modal-title">RENAME SCENE</span>
+      <button class="modal-x" data-action="close-rename-modal">✕</button>
+    </div>
+    <div class="mfield">
+      <label class="mlabel">SCENE NAME</label>
+      <input type="text" id="rename-input" placeholder="Untitled">
+    </div>
+    <div class="modal-actions">
+      <button class="btn-save" data-action="do-rename-scene">RENAME</button>
+      <button class="btn-cancel" data-action="close-rename-modal">CANCEL</button>
     </div>
   </div>
 </div>

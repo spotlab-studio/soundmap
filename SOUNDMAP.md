@@ -101,13 +101,6 @@ to arrive at the same place. Do not suggest rewriting in Swift.
 
 ---
 
-## Known Bugs
-
-- **Scene rename broken** — line 935 uses `prompt()` same as the save bug
-  (fixed in v0.3.0); needs same custom HTML modal treatment.
-  Priority: low. Same pattern as the save fix — replace with modal +
-  Enter/Escape shortcuts + pre-filled default name.
-
 ---
 
 ## Roadmap / Open Questions
