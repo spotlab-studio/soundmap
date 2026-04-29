@@ -30,14 +30,17 @@ exports.default = async function afterPack(context) {
     return;
   }
 
-  // Resolve the exact cert name to avoid ambiguity when multiple Developer ID certs exist.
+  // Use SHA-1 hash to avoid ambiguity when multiple certs share the same name.
   const teamId = process.env.APPLE_TEAM_ID;
   const identityList = execSync('security find-identity -v -p codesigning').toString();
-  const pattern = new RegExp(`"(Developer ID Application[^"]*${teamId ? teamId : ''}[^"]*)"`);
+  const pattern = new RegExp(`([A-F0-9]{40})\\s+"Developer ID Application[^"]*${teamId || ''}`, 'i');
   const match = identityList.match(pattern);
-  const identity = match ? match[1] : 'Developer ID Application';
+  if (!match) {
+    throw new Error('afterPack: no valid Developer ID Application certificate found in keychain');
+  }
+  const identity = match[1];
 
-  console.log(`Signing native module with identity: ${identity}`);
+  console.log(`Signing native module with identity hash: ${identity}`);
   execSync(
     `codesign --force --sign "${identity}" --timestamp --options runtime "${nodeFile}"`,
     { stdio: 'inherit' }
