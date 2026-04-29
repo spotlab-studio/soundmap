@@ -1657,6 +1657,7 @@ function exitProjectMode() {
   const show = (id, v) => { const el = document.getElementById(id); if (el) el.style.display = v ? '' : 'none'; };
   show('save-btn',           true);
   show('load-btn',           true);
+  show('load-script-btn',    true);
   show('new-project-btn',    false);
   show('open-project-btn',   false);
   show('save-project-btn',   false);
