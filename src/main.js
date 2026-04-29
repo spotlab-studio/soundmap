@@ -390,6 +390,65 @@ ipcMain.handle('open-external', async (_, url) => {
   return { ok: true };
 });
 
+// ── IPC: Settings BYOK ────────────────────────────────────────────────────────
+// Key values stay in the main process. The renderer sends a plaintext key to
+// save (one round trip), then never sees it again — not in memory, logs, or files.
+
+ipcMain.handle('settings:get-key-status', (_, { keyType } = {}) => {
+  const t = String(keyType || '');
+  if (t !== 'anthropic' && t !== 'elevenlabs') return { set: false };
+  const keys = loadKeys();
+  return { set: Boolean(t === 'anthropic' ? keys.claude : keys.el) };
+});
+
+ipcMain.handle('settings:save-key', (_, { keyType, value } = {}) => {
+  const t = String(keyType || '');
+  if (t !== 'anthropic' && t !== 'elevenlabs') return { ok: false, error: 'invalid_key_type' };
+  const keys = loadKeys();
+  if (t === 'anthropic') keys.claude = String(value || '').trim();
+  else                   keys.el     = String(value || '').trim();
+  saveKeys(keys);
+  return { ok: true };
+});
+
+ipcMain.handle('settings:clear-key', (_, { keyType } = {}) => {
+  const t = String(keyType || '');
+  if (t !== 'anthropic' && t !== 'elevenlabs') return { ok: false, error: 'invalid_key_type' };
+  const keys = loadKeys();
+  if (t === 'anthropic') keys.claude = '';
+  else                   keys.el     = '';
+  saveKeys(keys);
+  return { ok: true };
+});
+
+ipcMain.handle('settings:validate-key', async (_, { keyType } = {}) => {
+  const t = String(keyType || '');
+  if (t !== 'anthropic' && t !== 'elevenlabs') return { ok: false, error: 'invalid_key_type' };
+  const keys = loadKeys();
+  const key  = t === 'anthropic' ? keys.claude : keys.el;
+  if (!key) return { ok: true, valid: false, error: 'not_set' };
+
+  const ctrl = new AbortController();
+  const tid  = setTimeout(() => ctrl.abort(), KEY_VALIDATE_TIMEOUT_MS);
+  try {
+    const res = t === 'anthropic'
+      ? await fetch('https://api.anthropic.com/v1/models', {
+          headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+          signal: ctrl.signal,
+        })
+      : await fetch('https://api.elevenlabs.io/v1/user', {
+          headers: { 'xi-api-key': key },
+          signal: ctrl.signal,
+        });
+    clearTimeout(tid);
+    return { ok: true, valid: res.ok };
+  } catch (e) {
+    clearTimeout(tid);
+    if (e.name === 'AbortError') return { ok: false, error: 'timeout' };
+    return { ok: false, error: e.message || 'network_error' };
+  }
+});
+
 // ── IPC: Sessions ─────────────────────────────────────────────────────────────
 ipcMain.handle('sessions:list', async () => {
   const dir   = sessionsDir();

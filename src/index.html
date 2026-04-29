@@ -401,7 +401,7 @@ input[type=number] { -moz-appearance: textfield; }
 }
 #settings-modal.open { display: flex; }
 .modal {
-  width: 400px; background: var(--modal-bg); border: 1px solid var(--border2);
+  width: 420px; background: var(--modal-bg); border: 1px solid var(--border2);
   border-radius: 6px; padding: 24px;
 }
 .modal-hd { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
@@ -423,7 +423,8 @@ input[type=number] { -moz-appearance: textfield; }
   padding: 9px 14px; background: transparent; color: var(--dim); border: 1px solid var(--border2);
   border-radius: 3px; font-family: var(--font-mono); font-size: 0.54rem; letter-spacing: 1px; cursor: pointer;
 }
-.modal-note { margin-top: 12px; font-size: 0.56rem; color: var(--muted); line-height: 1.6; }
+.btn-cancel:hover { color: var(--muted); border-color: var(--dim); }
+.modal-note { margin-top: 14px; font-size: 0.54rem; color: var(--muted); line-height: 1.6; }
 .key-input-wrap { position: relative; display: flex; align-items: center; }
 .key-input-wrap input { padding-right: 30px; }
 .key-vis-btn {
@@ -431,14 +432,50 @@ input[type=number] { -moz-appearance: textfield; }
   color: var(--dim); font-size: 0.75rem; padding: 0; line-height: 1; user-select: none;
 }
 .key-vis-btn:hover { color: var(--muted); }
-.key-status {
-  display: inline-block; font-size: 0.46rem; letter-spacing: 1px; padding: 1px 5px;
-  border-radius: 2px; font-family: var(--font-mono); margin-left: 6px; vertical-align: middle;
+
+/* ── Settings sections ── */
+.settings-section {
+  padding-bottom: 16px; margin-bottom: 16px;
+  border-bottom: 1px solid var(--border);
 }
-.key-status.valid   { background: #0a2010; color: #44bb44; border: 1px solid #1e4422; }
-.key-status.invalid { background: #2a0f0f; color: #bb4444; border: 1px solid #4a1e1e; }
-[data-theme="light"] .key-status.valid   { background: #eeffee; color: #228822; border-color: #90d090; }
-[data-theme="light"] .key-status.invalid { background: #ffeeee; color: #cc2222; border-color: #d09090; }
+.settings-section:last-of-type { border-bottom: none; padding-bottom: 0; margin-bottom: 0; }
+.settings-section-hd {
+  display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px;
+}
+.settings-section-title {
+  font-size: 0.54rem; letter-spacing: 1.2px; color: var(--muted);
+  font-family: var(--font-mono); display: block;
+}
+.key-actions-row { display: flex; gap: 6px; align-items: center; margin-top: 7px; }
+.btn-key-save {
+  padding: 5px 13px; background: var(--btn-bg); color: var(--btn-fg); border: none;
+  border-radius: 3px; font-family: var(--font-mono); font-size: 0.52rem;
+  letter-spacing: 1.2px; cursor: pointer;
+}
+.btn-key-save:hover { opacity: 0.85; }
+.btn-key-save:disabled { opacity: 0.35; cursor: default; }
+.btn-key-clear {
+  padding: 5px 11px; background: transparent; color: var(--dim);
+  border: 1px solid var(--border2); border-radius: 3px;
+  font-family: var(--font-mono); font-size: 0.52rem; letter-spacing: 1px; cursor: pointer;
+}
+.btn-key-clear:hover { color: var(--muted); border-color: var(--dim); }
+.btn-key-clear:disabled { opacity: 0.35; cursor: default; }
+
+/* ── Key status badge ── */
+.key-status-badge {
+  font-size: 0.44rem; letter-spacing: 1px; padding: 2px 6px;
+  border-radius: 2px; font-family: var(--font-mono);
+}
+.key-status-badge.status-unset          { color: var(--dim); }
+.key-status-badge.status-saved          { color: var(--muted); }
+.key-status-badge.status-validating     { color: var(--dim); animation: pulse 1.8s ease-in-out infinite; }
+.key-status-badge.status-valid          { background: #0a2010; color: #44bb44; border: 1px solid #1e4422; }
+.key-status-badge.status-invalid        { background: #2a0f0f; color: #bb4444; border: 1px solid #4a1e1e; }
+.key-status-badge.status-cannot-validate { color: #cc8844; }
+[data-theme="light"] .key-status-badge.status-valid          { background: #eeffee; color: #228822; border-color: #90d090; }
+[data-theme="light"] .key-status-badge.status-invalid        { background: #ffeeee; color: #cc2222; border-color: #d09090; }
+[data-theme="light"] .key-status-badge.status-cannot-validate { color: #996622; }
 
 /* ── Sessions modal ── */
 #sessions-modal {
@@ -824,7 +861,7 @@ input[type=number] { -moz-appearance: textfield; }
   <button class="tb-btn" id="export-txt-btn" data-action="export-scene-txt" title="Export scene briefs as TXT" style="display:none">⬇ TXT</button>
   <span class="t-divider"></span>
   <button class="tb-btn" id="theme-btn" data-action="toggle-theme" title="Toggle theme">◐</button>
-  <button class="tb-btn needs-keys" id="settings-btn" data-action="open-settings">⚙</button>
+  <button class="tb-btn needs-keys" id="settings-btn" data-action="open-settings" title="Settings (⌘,)">⚙</button>
   <span class="t-divider"></span>
   <button class="zoom-btn" data-action="zoom-out" title="Zoom out">−</button>
   <button class="zoom-btn" data-action="zoom-in" title="Zoom in">+</button>
@@ -1021,30 +1058,46 @@ input[type=number] { -moz-appearance: textfield; }
 <div id="settings-modal">
   <div class="modal">
     <div class="modal-hd">
-      <span class="modal-title">API KEYS</span>
+      <span class="modal-title">SETTINGS</span>
       <button class="modal-x" data-action="close-settings">✕</button>
     </div>
-    <div class="mfield">
-      <label class="mlabel">ANTHROPIC <span id="k-claude-status" class="key-status" style="display:none"></span></label>
+
+    <!-- Anthropic section -->
+    <div class="settings-section">
+      <div class="settings-section-hd">
+        <label class="settings-section-title" for="k-claude">ANTHROPIC API KEY</label>
+        <span id="k-claude-status" class="key-status-badge status-unset">NOT SET</span>
+      </div>
       <div class="key-input-wrap">
         <input type="password" id="k-claude" placeholder="sk-ant-...">
         <button class="key-vis-btn" data-action="toggle-key-vis" data-target="k-claude" tabindex="-1">👁</button>
       </div>
+      <div class="key-actions-row">
+        <button class="btn-key-save" data-action="save-key" data-key-type="anthropic">SAVE</button>
+        <button class="btn-key-clear" data-action="clear-key" data-key-type="anthropic">CLEAR</button>
+      </div>
       <div class="mhint" data-action="open-url" data-url="https://console.anthropic.com">console.anthropic.com → API Keys ↗</div>
     </div>
-    <div class="mfield">
-      <label class="mlabel">ELEVENLABS <span id="k-el-status" class="key-status" style="display:none"></span></label>
+
+    <!-- ElevenLabs section -->
+    <div class="settings-section">
+      <div class="settings-section-hd">
+        <label class="settings-section-title" for="k-el">ELEVENLABS API KEY</label>
+        <span id="k-el-status" class="key-status-badge status-unset">NOT SET</span>
+      </div>
       <div class="key-input-wrap">
         <input type="password" id="k-el" placeholder="sk_...">
         <button class="key-vis-btn" data-action="toggle-key-vis" data-target="k-el" tabindex="-1">👁</button>
       </div>
+      <div class="key-actions-row">
+        <button class="btn-key-save" data-action="save-key" data-key-type="elevenlabs">SAVE</button>
+        <button class="btn-key-clear" data-action="clear-key" data-key-type="elevenlabs">CLEAR</button>
+      </div>
       <div class="mhint" data-action="open-url" data-url="https://elevenlabs.io">elevenlabs.io → Profile → API Keys ↗</div>
     </div>
-    <div class="modal-actions">
-      <button class="btn-save" data-action="save-keys">SAVE</button>
-      <button class="btn-cancel" data-action="close-settings">CANCEL</button>
-    </div>
-    <div class="modal-note">Keys stay in the main process and are encrypted via macOS Keychain. Saving a blank field clears that key.</div>
+
+    <div class="modal-note">Keys are encrypted via macOS Keychain and never stored in project files or logs.</div>
+    <button class="btn-cancel" data-action="close-settings" style="margin-top:14px">CLOSE</button>
   </div>
 </div>
 

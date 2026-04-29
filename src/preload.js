@@ -1,11 +1,17 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('soundmap', {
-  // Keys
+  // Keys (legacy bulk API — kept for badge refresh)
   getKeyStatus:    ()                  => ipcRenderer.invoke('keys:status'),
   saveKeys:        (keys)              => ipcRenderer.invoke('keys:save', keys),
   validateKeys:    (keys)              => ipcRenderer.invoke('keys:validate', keys),
   openExternal:    (url)               => ipcRenderer.invoke('open-external', url),
+
+  // Settings BYOK — per-key; key values never return to the renderer
+  settingsGetKeyStatus: (keyType)        => ipcRenderer.invoke('settings:get-key-status', { keyType }),
+  settingsSaveKey:      (keyType, value) => ipcRenderer.invoke('settings:save-key',       { keyType, value }),
+  settingsClearKey:     (keyType)        => ipcRenderer.invoke('settings:clear-key',       { keyType }),
+  settingsValidateKey:  (keyType)        => ipcRenderer.invoke('settings:validate-key',    { keyType }),
   onAnalyzeStream: (callback)          => {
     ipcRenderer.removeAllListeners('anthropic:stream');
     ipcRenderer.on('anthropic:stream', (_, payload) => callback(payload));

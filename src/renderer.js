@@ -100,7 +100,7 @@ async function init() {
   setupEventHandlers();
   S.keyStatus = await window.soundmap.getKeyStatus();
   updateBadges();
-  if (!S.keyStatus.claude) openSettings();
+  if (!S.keyStatus.claude) await openSettings();
 
   window.soundmap.onAnalyzeStream(({ requestId, text }) => {
     if (!requestId || requestId !== activeAnalyzeRequestId) return;
@@ -227,7 +227,8 @@ function handleActionClick(event) {
     case 'generate-all': generateAll(); break;
     case 'add-layer': addLayer(); break;
     case 'open-url': openUrl(target.dataset.url); break;
-    case 'save-keys': saveKeys(); break;
+    case 'save-key':  saveKey(target.dataset.keyType); break;
+    case 'clear-key': clearKey(target.dataset.keyType); break;
     case 'toggle-key-vis': {
       const inp = document.getElementById(target.dataset.target);
       if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
@@ -330,49 +331,111 @@ function isDark() { return document.documentElement.getAttribute('data-theme') =
 // ─────────────────────────────────────────────────────────────────────────────
 // SETTINGS
 // ─────────────────────────────────────────────────────────────────────────────
-// Last-known validity for each key — null = untested, true = valid, false = invalid.
-// Not persisted; reset on each app launch.
-const keyValidity = { anthropic: null, elevenlabs: null };
+// Per-key UI state. validity: null = untested, 'valid', 'invalid', 'cannot_validate'.
+// Not persisted — reset on each app launch.
+const settingsState = {
+  anthropic:  { set: false, validating: false, validity: null },
+  elevenlabs: { set: false, validating: false, validity: null },
+};
 
-function openSettings() {
-  const claude = document.getElementById('k-claude');
-  const el     = document.getElementById('k-el');
-  claude.value = '';
-  el.value     = '';
-  claude.placeholder = S.keyStatus.claude ? 'saved key (enter new to replace)' : 'sk-ant-...';
-  el.placeholder     = S.keyStatus.el     ? 'saved key (enter new to replace)' : 'sk_...';
-  // Reset visibility toggles to password mode
-  claude.type = 'password';
-  el.type     = 'password';
-  updateKeyStatusBadges();
+async function openSettings() {
+  const [aStatus, eStatus] = await Promise.all([
+    window.soundmap.settingsGetKeyStatus('anthropic'),
+    window.soundmap.settingsGetKeyStatus('elevenlabs'),
+  ]);
+  settingsState.anthropic.set  = aStatus.set;
+  settingsState.elevenlabs.set = eStatus.set;
+
+  const claudeEl = document.getElementById('k-claude');
+  const elEl     = document.getElementById('k-el');
+  claudeEl.value = '';
+  elEl.value     = '';
+  claudeEl.type  = 'password';
+  elEl.type      = 'password';
+  claudeEl.placeholder = settingsState.anthropic.set  ? 'saved key (enter new to replace)' : 'sk-ant-...';
+  elEl.placeholder     = settingsState.elevenlabs.set ? 'saved key (enter new to replace)' : 'sk_...';
+
+  updateSettingsBadge('anthropic');
+  updateSettingsBadge('elevenlabs');
   document.getElementById('settings-modal').classList.add('open');
 }
-function closeSettings() { document.getElementById('settings-modal').classList.remove('open'); }
-async function saveKeys() {
-  const claudeVal = document.getElementById('k-claude').value.trim();
-  const elVal     = document.getElementById('k-el').value.trim();
-  S.keyStatus = await window.soundmap.saveKeys({ claude: claudeVal, el: elVal });
-  closeSettings();
-  updateBadges();
-  // Validate the keys that were just entered (non-empty = new key being set)
-  if (claudeVal || elVal) {
-    window.soundmap.validateKeys({ claude: claudeVal, el: elVal }).then(v => {
-      if (claudeVal) keyValidity.anthropic  = v.anthropic;
-      if (elVal)     keyValidity.elevenlabs = v.elevenlabs;
-    }).catch(() => {});
-  }
+
+function closeSettings() {
+  document.getElementById('settings-modal').classList.remove('open');
 }
-function updateKeyStatusBadges() {
-  const show = (id, validity) => {
-    const badge = document.getElementById(id);
-    if (!badge) return;
-    if (validity === null) { badge.style.display = 'none'; return; }
-    badge.style.display = '';
-    badge.className = 'key-status ' + (validity ? 'valid' : 'invalid');
-    badge.textContent = validity ? '✓ VALID' : '✕ INVALID';
-  };
-  show('k-claude-status', keyValidity.anthropic);
-  show('k-el-status',     keyValidity.elevenlabs);
+
+async function saveKey(keyType) {
+  const inputId = keyType === 'anthropic' ? 'k-claude' : 'k-el';
+  const value   = document.getElementById(inputId).value.trim();
+  if (!value) return;
+
+  const res = await window.soundmap.settingsSaveKey(keyType, value);
+  if (!res.ok) return;
+
+  // Wipe the input — key must not linger in renderer memory after this point
+  document.getElementById(inputId).value = '';
+  document.getElementById(inputId).placeholder = 'saved key (enter new to replace)';
+
+  settingsState[keyType].set       = true;
+  settingsState[keyType].validity  = null;
+  settingsState[keyType].validating = true;
+  updateSettingsBadge(keyType);
+
+  // Refresh toolbar badges
+  S.keyStatus = await window.soundmap.getKeyStatus();
+  updateBadges();
+
+  // Validate via main process — key never re-crosses to renderer
+  try {
+    const v = await window.soundmap.settingsValidateKey(keyType);
+    settingsState[keyType].validating = false;
+    settingsState[keyType].validity   = v.ok ? (v.valid ? 'valid' : 'invalid') : 'cannot_validate';
+  } catch (_) {
+    settingsState[keyType].validating = false;
+    settingsState[keyType].validity   = 'cannot_validate';
+  }
+  updateSettingsBadge(keyType);
+}
+
+async function clearKey(keyType) {
+  await window.soundmap.settingsClearKey(keyType);
+  settingsState[keyType].set       = false;
+  settingsState[keyType].validity  = null;
+  settingsState[keyType].validating = false;
+
+  const inputId = keyType === 'anthropic' ? 'k-claude' : 'k-el';
+  document.getElementById(inputId).value = '';
+  document.getElementById(inputId).placeholder = keyType === 'anthropic' ? 'sk-ant-...' : 'sk_...';
+  updateSettingsBadge(keyType);
+
+  S.keyStatus = await window.soundmap.getKeyStatus();
+  updateBadges();
+}
+
+function updateSettingsBadge(keyType) {
+  const badgeId = keyType === 'anthropic' ? 'k-claude-status' : 'k-el-status';
+  const badge   = document.getElementById(badgeId);
+  if (!badge) return;
+  const st = settingsState[keyType];
+  if (st.validating) {
+    badge.className   = 'key-status-badge status-validating';
+    badge.textContent = 'VALIDATING...';
+  } else if (!st.set) {
+    badge.className   = 'key-status-badge status-unset';
+    badge.textContent = 'NOT SET';
+  } else if (st.validity === 'valid') {
+    badge.className   = 'key-status-badge status-valid';
+    badge.textContent = 'VALID';
+  } else if (st.validity === 'invalid') {
+    badge.className   = 'key-status-badge status-invalid';
+    badge.textContent = 'INVALID';
+  } else if (st.validity === 'cannot_validate') {
+    badge.className   = 'key-status-badge status-cannot-validate';
+    badge.textContent = 'COULD NOT VALIDATE';
+  } else {
+    badge.className   = 'key-status-badge status-saved';
+    badge.textContent = 'SAVED';
+  }
 }
 function updateBadges() {
   const set = (id, cls, label) => {
@@ -2781,11 +2844,19 @@ function triggerAutoSave() {
   _debouncedDoSave();
 }
 
-// Keyboard shortcut: Cmd+S
+// Keyboard shortcuts: Cmd+S (save), Cmd+, (settings)
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key === 's') {
     e.preventDefault();
     saveProject().catch(err => showToast('Save failed — ' + (err.message || 'unknown error')));
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+    e.preventDefault();
+    if (document.getElementById('settings-modal').classList.contains('open')) {
+      closeSettings();
+    } else {
+      openSettings();
+    }
   }
 });
 
