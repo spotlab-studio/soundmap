@@ -27,6 +27,7 @@
       "assets/**/*"
     ],
     "afterPack": "build/afterPack.js",
+    "afterSign": "build/notarize.js",
     "mac": {
       "icon": "assets/icon.icns",
       "category": "public.app-category.utilities",
@@ -34,7 +35,6 @@
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.inherit.plist",
-      "afterSign": "build/notarize.js",
       "target": {
         "target": "dir",
         "arch": [
