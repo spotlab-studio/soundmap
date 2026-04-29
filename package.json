@@ -9,7 +9,8 @@
     "test": "node --test test/*.test.js",
     "rebuild": "electron-rebuild -f -w better-sqlite3",
     "make-icns": "mkdir -p assets/SoundMap.iconset && sips -z 16 16 assets/icon.png --out assets/SoundMap.iconset/icon_16x16.png && sips -z 32 32 assets/icon.png --out assets/SoundMap.iconset/icon_16x16@2x.png && sips -z 32 32 assets/icon.png --out assets/SoundMap.iconset/icon_32x32.png && sips -z 64 64 assets/icon.png --out assets/SoundMap.iconset/icon_32x32@2x.png && sips -z 128 128 assets/icon.png --out assets/SoundMap.iconset/icon_128x128.png && sips -z 256 256 assets/icon.png --out assets/SoundMap.iconset/icon_128x128@2x.png && sips -z 256 256 assets/icon.png --out assets/SoundMap.iconset/icon_256x256.png && sips -z 512 512 assets/icon.png --out assets/SoundMap.iconset/icon_256x256@2x.png && sips -z 512 512 assets/icon.png --out assets/SoundMap.iconset/icon_512x512.png && cp assets/icon.png assets/SoundMap.iconset/icon_512x512@2x.png && iconutil -c icns assets/SoundMap.iconset -o assets/icon.icns && echo Done",
-    "dist": "electron-builder --mac --dir"
+    "dist": "electron-builder --mac --dir",
+    "verify-notarize": "spctl -a -vvv -t install"
   },
   "build": {
     "appId": "com.simond.soundmap",
@@ -25,9 +26,15 @@
       "src/**/*",
       "assets/**/*"
     ],
+    "afterPack": "build/afterPack.js",
     "mac": {
       "icon": "assets/icon.icns",
       "category": "public.app-category.utilities",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.inherit.plist",
+      "afterSign": "build/notarize.js",
       "target": {
         "target": "dir",
         "arch": [
@@ -37,6 +44,7 @@
     }
   },
   "devDependencies": {
+    "@electron/notarize": "^3.1.1",
     "@electron/rebuild": "^3.0.0",
     "electron": "^31.0.0",
     "electron-builder": "^24.0.0"
