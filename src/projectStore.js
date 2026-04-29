@@ -21,13 +21,13 @@ function _setStoreForTest(mock) {
   _storeOverride = mock;
 }
 
-async function _getStore() {
+async function getStore() {
   if (_storeOverride) return _storeOverride;
-  if (!_getStore._inst) {
+  if (!getStore._inst) {
     const { default: Store } = await import('electron-store');
-    _getStore._inst = new Store({ name: 'soundmap-prefs' });
+    getStore._inst = new Store({ name: 'soundmap-prefs' });
   }
-  return _getStore._inst;
+  return getStore._inst;
 }
 
 // ── Pure data functions ───────────────────────────────────────────────────────
@@ -141,7 +141,7 @@ async function loadProject(filePath) {
  * still exist on disk. Shape: [{ filePath, projectName, openedAt }]
  */
 async function getRecentProjects() {
-  const store  = await _getStore();
+  const store  = await getStore();
   const recent = store.get(RECENT_PROJECTS_KEY, []);
   return recent.filter(r => {
     try { return existsSync(r.filePath); } catch (_) { return false; }
@@ -155,7 +155,7 @@ async function getRecentProjects() {
  * @param {string} projectName
  */
 async function addRecentProject(filePath, projectName) {
-  const store    = await _getStore();
+  const store    = await getStore();
   const recent   = store.get(RECENT_PROJECTS_KEY, []);
   const filtered = recent.filter(r => r.filePath !== filePath);
   filtered.unshift({ filePath, projectName, openedAt: Date.now() });
@@ -168,7 +168,7 @@ async function addRecentProject(filePath, projectName) {
  * @param {string} filePath
  */
 async function removeRecentProject(filePath) {
-  const store  = await _getStore();
+  const store  = await getStore();
   const recent = store.get(RECENT_PROJECTS_KEY, []);
   store.set(RECENT_PROJECTS_KEY, recent.filter(r => r.filePath !== filePath));
 }
@@ -176,6 +176,7 @@ async function removeRecentProject(filePath) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 module.exports = {
+  getStore,
   createProject,
   createScene,
   updateScene,

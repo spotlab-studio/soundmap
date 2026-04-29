@@ -7,7 +7,6 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 npm start          # Run the app (electron .)
 npm test           # Run tests (Node.js native test runner)
-npm run rebuild    # Rebuild native modules (better-sqlite3) for Electron
 npm run dist       # Build macOS arm64 distribution
 npm run make-icns  # Regenerate macOS icon from assets/icon.png
 ```

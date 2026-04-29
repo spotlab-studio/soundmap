@@ -78,6 +78,9 @@ let activeAnalyzeRequestId = null;
 let activeAnalyzeText = '';
 let exportCancelled = false;
 
+Object.defineProperty(window, '_projectDirty', { get: () => S.projectDirty });
+window._triggerAutoSave = triggerAutoSave;
+
 function newScene(name) {
   return {
     id:         'sc_' + Date.now() + '_' + Math.random().toString(36).slice(2,6),
@@ -713,6 +716,8 @@ function addScene() {
 function removeScene(e, i) {
   e.stopPropagation();
   if (S.scenes.length === 1) return;
+  const sc = S.scenes[i];
+  if (sc.result !== null && !confirm('Remove this scene and its brief?')) return;
   S.scenes.splice(i, 1);
   if (S.activeScene >= S.scenes.length) S.activeScene = S.scenes.length - 1;
   renderSceneTabs();
@@ -887,7 +892,10 @@ async function delSession(e, id) {
 // ─────────────────────────────────────────────────────────────────────────────
 async function doExport() {
   const sc = scene();
-  if (!sc.result) return;
+  if (!sc.result) {
+    showToast('Nothing to export — run an analysis first.');
+    return;
+  }
   const pdfHtml   = buildBriefHTML(sc);
   const safeName  = toSafeStem(sc.name || 'soundmap_brief');
   const pdfResult = await window.soundmap.exportPDF({ html: pdfHtml, defaultName: safeName });
@@ -1023,6 +1031,9 @@ async function _analyzeScene() {
   const durNote = hasRange ? `Duration: ${seconds.toFixed(2)}s (${frames} frames @ ${rateLabel} fps).` : '';
   const rangeStr = hasRange ? `${fr.start}–${fr.end}` : 'full scene';
 
+  const btn = document.getElementById('generate-btn');
+  if (btn) btn.disabled = true;
+
   activeAnalyzeRequestId = 'an_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
   activeAnalyzeText = '';
 
@@ -1048,6 +1059,7 @@ async function _analyzeScene() {
     showErr(friendlyError(err.message));
   } finally {
     activeAnalyzeRequestId = null;
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -2390,7 +2402,22 @@ function handleEnrichProgress({ id, status, enrichment }) {
     sc.enrichmentFailed = true;
   }
 
-  renderSceneList();
+  const card = document.querySelector(`.scene-card[data-scene-index="${idx}"]`);
+  if (!card) { renderSceneList(); return; }
+  card.querySelectorAll('.sc-badge-enriching, .sc-badge-failed').forEach(el => el.remove());
+  if (sc.enriching) {
+    const badge = document.createElement('div');
+    badge.className = 'sc-badge-enriching';
+    badge.textContent = 'ENRICHING…';
+    card.appendChild(badge);
+  } else if (sc.enrichmentFailed) {
+    const badge = document.createElement('div');
+    badge.className = 'sc-badge-failed';
+    badge.textContent = 'RETRY';
+    badge.dataset.action = 'retry-enrich-scene';
+    badge.dataset.sceneId = sc.id;
+    card.appendChild(badge);
+  }
 }
 
 function retryEnrichScene(sceneId) {
@@ -2499,6 +2526,9 @@ async function analyzeScriptScene() {
   const durNote  = hasRange ? `Duration: ${seconds.toFixed(2)}s (${frames} frames @ ${rateLabel} fps).` : '';
   const rangeStr = hasRange ? `${fr.start}–${fr.end}` : 'full scene';
 
+  const btn = document.getElementById('generate-btn');
+  if (btn) btn.disabled = true;
+
   activeAnalyzeRequestId = 'an_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
   activeAnalyzeText = '';
 
@@ -2524,6 +2554,7 @@ async function analyzeScriptScene() {
     showErr(friendlyError(err.message));
   } finally {
     activeAnalyzeRequestId = null;
+    if (btn) btn.disabled = false;
   }
 }
 

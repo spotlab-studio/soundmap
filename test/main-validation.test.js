@@ -5,7 +5,7 @@ const fs = require('node:fs');
 function loadMainValidationApi() {
   const src = fs.readFileSync('src/main.js', 'utf8');
   const start = src.indexOf('const SESSION_ID_RE =');
-  const end = src.indexOf('// ── Sessions directory');
+  const end = src.indexOf('// ── IPC: Keys');
   if (start === -1 || end === -1) throw new Error('Unable to locate validation helpers in main.js');
   return new Function(
     'Buffer',

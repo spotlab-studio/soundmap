@@ -8,18 +8,11 @@ const execFileAsync = util.promisify(execFile);
 
 // ── New v0.3.0 deps ───────────────────────────────────────────────────────────
 const projectStore  = require('./projectStore');
+const { getStore, addRecentProject } = projectStore;
 const pdfExporter   = require('./pdfExporter');
 const csvExporter   = require('./csvExporter');
 const { framesToTimecode } = require('./timecode');
 let pdfParse;
-// Lazy-loaded to avoid startup cost; loaded on first use
-async function getStore() {
-  if (!getStore._inst) {
-    const { default: Store } = await import('electron-store');
-    getStore._inst = new Store({ name: 'soundmap-prefs' });
-  }
-  return getStore._inst;
-}
 async function getPdfParse() {
   if (!pdfParse) pdfParse = require('pdf-parse');
   return pdfParse;
@@ -41,7 +34,8 @@ const EL_DURATION_MAX          = 22;     // ElevenLabs maximum audio duration (A
 const EL_DURATION_FALLBACK_S   = 5;      // default duration when no frame range is set
 const EL_INFLUENCE_DEFAULT     = 0.3;    // default prompt influence when not supplied by the renderer
 const CLAUDE_ENRICH_MODEL      = 'claude-haiku-4-5-20251001'; // fast/cheap model for background tag enrichment
-const CLAUDE_BRIEF_MODEL       = 'claude-sonnet-4-5';          // primary model for full sound design brief generation
+const CLAUDE_BRIEF_MODEL       = 'claude-sonnet-4-6';          // primary model for full sound design brief generation
+const SESSIONS_DIR             = path.join(app.getPath('userData'), 'sessions');
 
 // ── Export cancellation state ─────────────────────────────────────────────────
 const exportState = { cancelled: false };
@@ -51,6 +45,7 @@ const exportState = { cancelled: false };
 // renderer stays fully responsive. Progress events fire per-scene.
 const enrichQueue = [];   // { id, heading, actionText, sender }
 let   enrichQueueActive = false;
+let   enrichCancelled   = false;
 
 /**
  * Processes the in-memory enrichment queue sequentially until empty.
@@ -76,6 +71,7 @@ async function drainEnrichQueue() {
   enrichQueueActive = true;
 
   while (enrichQueue.length > 0) {
+    if (enrichCancelled) break;
     const { id, heading, actionText, sender } = enrichQueue.shift();
 
     const safeSend = (payload) => { try { sender.send('scene:enrich-progress', payload); } catch (_) {} };
@@ -142,11 +138,13 @@ Return ONLY valid JSON. No preamble.`;
     }
   }
 
+  enrichCancelled   = false;
   enrichQueueActive = false;
 }
 
 ipcMain.on('scene:enrich-queue', (event, scenes) => {
   if (!Array.isArray(scenes)) return;
+  enrichCancelled = true;
   for (const sc of scenes) {
     if (!sc?.id) continue;
     enrichQueue.push({
@@ -156,8 +154,35 @@ ipcMain.on('scene:enrich-queue', (event, scenes) => {
       sender:     event.sender,
     });
   }
+  enrichCancelled = false;
   drainEnrichQueue().catch(err => console.error('enrichQueue drain error:', err));
 });
+
+// ── SSE stream helper ─────────────────────────────────────────────────────────
+
+async function* readSSETextDeltas(readableStream) {
+  const reader = readableStream.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split('\n');
+    buf = lines.pop() || '';
+    for (const line of lines) {
+      if (!line.startsWith('data: ')) continue;
+      const raw = line.slice(6).trim();
+      if (!raw || raw === '[DONE]') continue;
+      try {
+        const ev = JSON.parse(raw);
+        if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
+          yield ev.delta.text;
+        }
+      } catch (_) {}
+    }
+  }
+}
 
 // ── JSON extraction utility ───────────────────────────────────────────────────
 
@@ -178,13 +203,22 @@ function extractJSON(text, type = 'object') {
   const open  = type === 'array' ? '[' : '{';
   const close = type === 'array' ? ']' : '}';
   const start = clean.indexOf(open);
-  const end   = clean.lastIndexOf(close);
-  if (start === -1 || end === -1 || end <= start) return null;
-  try {
-    return JSON.parse(clean.slice(start, end + 1));
-  } catch (_) {
-    return null;
+  if (start === -1) return null;
+  let depth = 0;
+  let inStr = false;
+  let escape = false;
+  for (let i = start; i < clean.length; i++) {
+    const ch = clean[i];
+    if (escape) { escape = false; continue; }
+    if (ch === '\\' && inStr) { escape = true; continue; }
+    if (ch === '"') { inStr = !inStr; continue; }
+    if (inStr) continue;
+    if (ch === open)  depth++;
+    if (ch === close) { depth--; if (depth === 0) {
+      try { return JSON.parse(clean.slice(start, i + 1)); } catch (_) { return null; }
+    }}
   }
+  return null;
 }
 
 // ── SFXScout CLI integration ──────────────────────────────────────────────────
@@ -340,49 +374,11 @@ function normalizeExportAudioFiles(files) {
     .filter(Boolean);
 }
 
-// ── Sessions directory ────────────────────────────────────────────────────────
-function sessionsDir() {
-  const d = path.join(app.getPath('userData'), 'sessions');
-  if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
-  return d;
-}
-
 // ── IPC: Keys ─────────────────────────────────────────────────────────────────
 ipcMain.handle('keys:status', () => keyStatus());
 ipcMain.handle('keys:save', (_, keys) => {
   saveKeys(keys);
   return keyStatus();
-});
-ipcMain.handle('keys:validate', async (_, keys) => {
-  const result = { anthropic: false, elevenlabs: false };
-
-  if (keys?.claude) {
-    try {
-      const ctrl = new AbortController();
-      const tid  = setTimeout(() => ctrl.abort(), KEY_VALIDATE_TIMEOUT_MS);
-      const res  = await fetch('https://api.anthropic.com/v1/models', {
-        headers: { 'x-api-key': keys.claude, 'anthropic-version': '2023-06-01' },
-        signal: ctrl.signal,
-      });
-      clearTimeout(tid);
-      result.anthropic = res.ok;
-    } catch (_) {}
-  }
-
-  if (keys?.el) {
-    try {
-      const ctrl = new AbortController();
-      const tid  = setTimeout(() => ctrl.abort(), KEY_VALIDATE_TIMEOUT_MS);
-      const res  = await fetch('https://api.elevenlabs.io/v1/user', {
-        headers: { 'xi-api-key': keys.el },
-        signal: ctrl.signal,
-      });
-      clearTimeout(tid);
-      result.elevenlabs = res.ok;
-    } catch (_) {}
-  }
-
-  return result;
 });
 ipcMain.handle('open-external', async (_, url) => {
   if (!isAllowedExternalUrl(url)) return { ok: false, reason: 'blocked_url' };
@@ -451,44 +447,50 @@ ipcMain.handle('settings:validate-key', async (_, { keyType } = {}) => {
 
 // ── IPC: Sessions ─────────────────────────────────────────────────────────────
 ipcMain.handle('sessions:list', async () => {
-  const dir   = sessionsDir();
-  const files = (await fs.promises.readdir(dir)).filter(f => f.endsWith('.json'));
+  const files = (await fs.promises.readdir(SESSIONS_DIR)).filter(f => f.endsWith('.json'));
   const entries = await Promise.all(files.map(async f => {
     try {
-      const raw = JSON.parse(await fs.promises.readFile(path.join(dir, f), 'utf8'));
+      const raw = JSON.parse(await fs.promises.readFile(path.join(SESSIONS_DIR, f), 'utf8'));
       return { id: f.replace('.json', ''), name: raw.name, savedAt: raw.savedAt, sceneCount: (raw.scenes || []).length };
     } catch { return null; }
   }));
   return entries.filter(Boolean).sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
 });
 
-ipcMain.handle('sessions:save', (_, session) => {
+ipcMain.handle('sessions:save', async (_, session) => {
   const existingId = normalizeSessionId(session?.id);
   const id = existingId || ('session_' + Date.now());
   const data = {
-    ...session,
     id,
     name: asTrimmedString(session?.name, 200) || 'Untitled',
     scenes: Array.isArray(session?.scenes) ? session.scenes : [],
     savedAt: Date.now(),
   };
-  fs.writeFileSync(path.join(sessionsDir(), id + '.json'), JSON.stringify(data, null, 2));
+  await fs.promises.writeFile(path.join(SESSIONS_DIR, id + '.json'), JSON.stringify(data, null, 2));
   return id;
 });
 
-ipcMain.handle('sessions:load', (_, id) => {
+ipcMain.handle('sessions:load', async (_, id) => {
   const safeId = normalizeSessionId(id);
   if (!safeId) return null;
-  const p = path.join(sessionsDir(), safeId + '.json');
-  if (!fs.existsSync(p)) return null;
-  return JSON.parse(fs.readFileSync(p, 'utf8'));
+  const p = path.join(SESSIONS_DIR, safeId + '.json');
+  try {
+    return JSON.parse(await fs.promises.readFile(p, 'utf8'));
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
 });
 
-ipcMain.handle('sessions:delete', (_, id) => {
+ipcMain.handle('sessions:delete', async (_, id) => {
   const safeId = normalizeSessionId(id);
   if (!safeId) return false;
-  const p = path.join(sessionsDir(), safeId + '.json');
-  if (fs.existsSync(p)) fs.unlinkSync(p);
+  const p = path.join(SESSIONS_DIR, safeId + '.json');
+  try {
+    await fs.promises.unlink(p);
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
   return true;
 });
 
@@ -614,28 +616,9 @@ ipcMain.handle('anthropic:analyze', async (event, payload) => {
       };
     }
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      const lines = buf.split('\n');
-      buf = lines.pop() || '';
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        const raw = line.slice(6).trim();
-        if (!raw || raw === '[DONE]') continue;
-        try {
-          const ev = JSON.parse(raw);
-          if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
-            streamText += ev.delta.text;
-            event.sender.send('anthropic:stream', { requestId, text: ev.delta.text });
-          }
-        } catch (_) {}
-      }
+    for await (const text of readSSETextDeltas(res.body)) {
+      streamText += text;
+      event.sender.send('anthropic:stream', { requestId, text });
     }
 
     clearTimeout(timeoutId);
@@ -886,27 +869,9 @@ Auto-number scenes if no explicit numbers are present. Return ONLY valid JSON.`;
 
     if (!res.ok) { clearTimeout(timeoutId); return { ok: false, reason: `API error ${res.status}` }; }
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      const lines = buf.split('\n');
-      buf = lines.pop() || '';
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        const raw = line.slice(6).trim();
-        if (!raw || raw === '[DONE]') continue;
-        try {
-          const ev = JSON.parse(raw);
-          if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
-            streamText += ev.delta.text;
-            event.sender.send('script:parse-stream', { requestId, text: ev.delta.text });
-          }
-        } catch (_) {}
-      }
+    for await (const text of readSSETextDeltas(res.body)) {
+      streamText += text;
+      event.sender.send('script:parse-stream', { requestId, text });
     }
 
     clearTimeout(timeoutId);
@@ -923,15 +888,6 @@ Auto-number scenes if no explicit numbers are present. Return ONLY valid JSON.`;
 // ── IPC: Project File (.soundmap) ─────────────────────────────────────────────
 
 const RECENT_PROJECTS_KEY = 'recentProjects';
-const MAX_RECENT = 5;
-
-async function addRecentProject(filePath, projectName) {
-  const store = await getStore();
-  const recent = store.get(RECENT_PROJECTS_KEY, []);
-  const filtered = recent.filter(r => r.filePath !== filePath);
-  filtered.unshift({ filePath, projectName, openedAt: Date.now() });
-  store.set(RECENT_PROJECTS_KEY, filtered.slice(0, MAX_RECENT));
-}
 
 ipcMain.handle('project:save-dialog', async (_, project) => {
   const safeName = sanitizeFilename(project?.projectName, 'untitled', '.soundmap');
@@ -942,7 +898,7 @@ ipcMain.handle('project:save-dialog', async (_, project) => {
   });
   if (!filePath) return { ok: false };
   const data = { ...project, lastModified: new Date().toISOString() };
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+  await fs.promises.writeFile(filePath, JSON.stringify(data, null, 2), 'utf8');
   await addRecentProject(filePath, project?.projectName || 'Untitled');
   return { ok: true, filePath };
 });
@@ -951,8 +907,17 @@ ipcMain.handle('project:save', async (_, { filePath, project }) => {
   try {
     const safeFilePath = String(filePath || '');
     if (!safeFilePath || !safeFilePath.endsWith('.soundmap')) return { ok: false, reason: 'invalid_path' };
+    const resolved = path.resolve(safeFilePath);
+    const allowedDirs = [
+      app.getPath('documents'),
+      app.getPath('downloads'),
+      path.join(app.getPath('home'), 'Desktop'),
+    ];
+    if (!allowedDirs.some(d => resolved.startsWith(d + path.sep))) {
+      return { ok: false, reason: 'path_not_allowed' };
+    }
     const data = { ...project, lastModified: new Date().toISOString() };
-    fs.writeFileSync(safeFilePath, JSON.stringify(data, null, 2), 'utf8');
+    await fs.promises.writeFile(safeFilePath, JSON.stringify(data, null, 2), 'utf8');
     await addRecentProject(safeFilePath, project?.projectName || 'Untitled');
     return { ok: true };
   } catch (e) {
@@ -969,7 +934,7 @@ ipcMain.handle('project:open-dialog', async () => {
   if (!filePaths?.length) return { ok: false };
   try {
     const filePath = filePaths[0];
-    const project  = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const project  = JSON.parse(await fs.promises.readFile(filePath, 'utf8'));
     await addRecentProject(filePath, project?.projectName || 'Untitled');
     return { ok: true, filePath, project };
   } catch (e) {
@@ -982,7 +947,7 @@ ipcMain.handle('project:load', async (_, filePath) => {
     const safeFilePath = String(filePath || '');
     if (!safeFilePath || !safeFilePath.endsWith('.soundmap')) return { ok: false, reason: 'invalid_path' };
     if (!fs.existsSync(safeFilePath)) return { ok: false, reason: 'not_found' };
-    const project = JSON.parse(fs.readFileSync(safeFilePath, 'utf8'));
+    const project = JSON.parse(await fs.promises.readFile(safeFilePath, 'utf8'));
     await addRecentProject(safeFilePath, project?.projectName || 'Untitled');
     return { ok: true, filePath: safeFilePath, project };
   } catch (e) {
@@ -1064,17 +1029,27 @@ ipcMain.handle('file:read', async (_, filePath) => {
   try {
     const safePath = asTrimmedString(filePath, 2000);
     if (!safePath) return { ok: false, reason: 'missing_path' };
-    if (!fs.existsSync(safePath)) return { ok: false, reason: 'not_found' };
-    const ext = path.extname(safePath).toLowerCase();
+    const resolved = path.resolve(safePath);
+    const allowedDirs = [
+      app.getPath('documents'),
+      app.getPath('downloads'),
+      path.join(app.getPath('home'), 'Desktop'),
+      os.tmpdir(),
+    ];
+    if (!allowedDirs.some(d => resolved.startsWith(d + path.sep))) {
+      return { ok: false, reason: 'path_not_allowed' };
+    }
+    if (!fs.existsSync(resolved)) return { ok: false, reason: 'not_found' };
+    const ext = path.extname(resolved).toLowerCase();
     if (ext === '.pdf') {
       const pdfP = await getPdfParse();
-      const buf  = fs.readFileSync(safePath);
+      const buf  = fs.readFileSync(resolved);
       const data = await pdfP(buf, { max: 0 });
       const text = data.text || '';
       const isScanned = text.replace(/\s/g, '').length < 50;
       return { ok: true, format: 'pdf', text, pageCount: data.numpages, isScanned };
     }
-    const text = fs.readFileSync(safePath, 'utf8');
+    const text = fs.readFileSync(resolved, 'utf8');
     return { ok: true, format: ext.slice(1) || 'text', text };
   } catch (e) {
     return { ok: false, reason: e.message };
@@ -1127,7 +1102,7 @@ ipcMain.handle('export:csv', async (_, payload) => {
       r.frameIn, r.frameOut, r.tcIn, r.tcOut, r.notes,
     ][i])).join(',')),
   ];
-  fs.writeFileSync(filePath, lines.join('\n'), 'utf8');
+  await fs.promises.writeFile(filePath, lines.join('\n'), 'utf8');
   shell.openPath(path.dirname(filePath));
   return { ok: true, filePath };
 });
@@ -1168,7 +1143,7 @@ ipcMain.handle('export:scene-txt', async (_, payload) => {
       ].join('\n')),
       sc.brief.editorial_notes ? `EDITORIAL NOTES\n${sc.brief.editorial_notes}` : '',
     ].filter(l => l !== '');
-    fs.writeFileSync(path.join(dir, name), lines.join('\n'), 'utf8');
+    await fs.promises.writeFile(path.join(dir, name), lines.join('\n'), 'utf8');
     written++;
   }
   shell.openPath(dir);
@@ -1248,7 +1223,7 @@ ipcMain.handle('export:spottingLog', async (_, { project } = {}) => {
   if (exportState.cancelled) return { success: false, cancelled: true };
 
   const csv = csvExporter.exportSpottingLog(project);
-  fs.writeFileSync(filePath, csv, 'utf8');
+  await fs.promises.writeFile(filePath, csv, 'utf8');
   return { success: true, path: filePath };
 });
 
@@ -1373,8 +1348,27 @@ function createWindow() {
   });
 
   win.loadFile(path.join(__dirname, 'index.html'));
+
+  win.on('close', async (e) => {
+    const dirty = await win.webContents.executeJavaScript('window._projectDirty');
+    if (!dirty) return;
+    e.preventDefault();
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'question',
+      buttons: ['Save & Quit', 'Discard', 'Cancel'],
+      defaultId: 0,
+      cancelId: 2,
+      message: 'You have unsaved changes.',
+    });
+    if (response === 2) return;
+    if (response === 0) await win.webContents.executeJavaScript('window._triggerAutoSave()');
+    win.destroy();
+  });
 }
 
-app.whenReady().then(createWindow);
+app.whenReady().then(() => {
+  fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+  createWindow();
+});
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
