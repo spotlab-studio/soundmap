@@ -1,6 +1,6 @@
 # SoundMap v0.3.0 — Script Pipeline Feature Spec
 
-**Document status:** Draft  
+**Document status:** Implementation audit updated 2026-04-29  
 **Target:** Electron desktop app (macOS, arm64)  
 **Builds on:** SoundMap v0.2.0 (single-scene brief generation + ElevenLabs + Freesound)
 
@@ -11,6 +11,12 @@
 SoundMap v0.3.0 adds a full **Script Pipeline** — the ability to load a screenplay, have it automatically broken into scenes, and work through a sound design pass scene by scene. Each scene generates a layered brief (BG/AMB/SFX/FOLEY/MX) using the existing Claude API pipeline, with the entire project persisted to disk so work can be resumed across sessions.
 
 The core workflow shift: SoundMap moves from a **single-scene scratch pad** to a **show-level sound design workspace**.
+
+### Current implementation snapshot
+
+- The core v0.3.0 script pipeline is largely implemented: Fountain import, PDF text extraction + Claude scene detection, project save/load, two-panel scene workflow, re-import merge handling, enrichment, recent projects, auto-save, and PDF/CSV/TXT exports are all present in the codebase.
+- A few items are only partial: the import review tools support merge/insert/remove plus inline heading edit, but not true split tooling; style constraints are saved in the UI but are not yet included in the script-mode Claude prompt; imported projects do not consistently populate `scriptSource`.
+- A few spec details remain unimplemented or differ from the original design: there is no dedicated JSON export action beyond saving the `.soundmap` file itself, no launch-screen summary of `X complete / Y remaining`, and no enforced requirement that the user must successfully Save As before continuing after import.
 
 ---
 
@@ -221,31 +227,42 @@ At any point, the user can export:
 ## 10. Implementation Phases
 
 ### Phase 1 — Foundation (v0.3.0-alpha)
-- [ ] Fountain parser integration (`fountain-js`)
-- [ ] PDF text extraction (`pdf-parse`)
-- [ ] Claude-based PDF scene detection prompt
-- [ ] Scene data model + project file I/O (save/load `.soundmap`)
-- [ ] Two-panel layout (scene list + existing workspace)
-- [ ] Scene status tracking (not started / in progress / complete)
-- [ ] Basic scene navigation (click scene → load into workspace)
+- [x] Fountain parser integration (`fountain-js`)
+- [x] PDF text extraction (`pdf-parse`)
+- [x] Claude-based PDF scene detection prompt
+- [x] Scene data model + project file I/O (save/load `.soundmap`)
+- [x] Two-panel layout (scene list + existing workspace)
+- [x] Scene status tracking (not started / in progress / complete)
+- [x] Basic scene navigation (click scene → load into workspace)
 
 ### Phase 2 — Enrichment & Workflow (v0.3.0-beta)
-- [ ] Background enrichment pass (soundscape tags, mood)
+- [x] Background enrichment pass (soundscape tags, mood)
 - [x] Re-import / script revision handling (normalizeHeading + Levenshtein ≥ 0.85 fuzzy match; 12 tests)
-- [ ] Frame range → timecode computation
-- [ ] Style/notes field wired into prompt
-- [ ] Auto-save + Cmd+S
-- [ ] Recent projects on launch screen
-- [ ] Search/filter in scene list
+- [x] Frame range → timecode computation
+- [~] Style/notes field wired into prompt
+  Notes are included in `buildBriefPrompt()`, but `style-constraints` are currently saved to scene state only and not passed into the script-mode Claude request.
+- [x] Auto-save + Cmd+S
+- [x] Recent projects on launch screen
+- [x] Search/filter in scene list
 
 ### Phase 3 — Export & Polish (v0.3.0)
-- [ ] PDF export (brief report)
-- [ ] CSV spotting log export
-- [ ] Per-scene TXT export
+- [x] PDF export (brief report)
+- [x] CSV spotting log export
+- [x] Per-scene TXT export
 - [x] Review & Confirm modal on import
-- [x] Merge/split scene tools (merge ↓, insert +, remove × per row; inline heading edit)
+- [~] Merge/split scene tools (merge ↓, insert +, remove × per row; inline heading edit)
+  Merge/insert/remove and inline heading edit are implemented; true split tooling is still missing.
 - [x] Scanned PDF warning (in-modal error state, Confirm button hidden)
 - [x] SFXScout Phase A — URL scheme (↗ OPEN IN SFXSCOUT per layer; `sfxscout://search?q=` via `shell.openExternal`; IPC validates query)
+
+### Still to do for spec parity
+
+- [ ] Pass `style-constraints` into the script-mode prompt so the generated brief reflects both notes and style steering.
+- [ ] Populate and persist `scriptSource` consistently on imported projects and re-imports.
+- [ ] Add true split-scene tooling in the import review flow, or revise the spec to treat `+ INSERT` plus manual heading/action edits as the intended workflow.
+- [ ] Decide whether `.soundmap` save is sufficient for the spec's "JSON export" requirement; if not, add a dedicated JSON export action.
+- [ ] Decide whether import must force a successful `Save Project As` before project mode continues; current behavior prompts to save but allows work to continue if the user cancels.
+- [ ] Optionally add the original scene summary UX from the spec: `N scenes · X complete · Y remaining`.
 
 ---
 
@@ -256,7 +273,7 @@ At any point, the user can export:
 | `fountain-js` | Fountain screenplay parser |
 | `pdf-parse` | PDF text extraction (no native deps) |
 | `electron-store` | Persistent app settings / recent projects |
-| `jsPDF` or `pdfmake` | PDF report export |
+| `pdfmake` | PDF report export |
 
 All are lightweight and npm-installable. No breaking changes to existing Electron setup.
 

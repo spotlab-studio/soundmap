@@ -30,6 +30,7 @@
   --modal-bg:    #12171d;
   --accent:      #00fdfe;
   --accent-dim:  rgba(0,253,254,0.12);
+  --accent-glow: rgba(0,253,254,0.35);
   --accent-text: #00d8d9;
   --radius:      12px;
   --radius-sm:   8px;
@@ -94,7 +95,7 @@ body {
   gap: 8px;
 }
 #titlebar * { -webkit-app-region: no-drag; }
-.logo { font-size: 0.78rem; letter-spacing: 3px; color: var(--text); font-weight: 700; font-family: var(--font-mono); }
+.logo { flex-shrink: 0; display: block; }
 .t-divider { width: 1px; height: 12px; background: var(--border2); flex-shrink: 0; }
 .subtitle { font-size: 0.56rem; letter-spacing: 2px; color: var(--label); font-family: var(--font-mono); }
 .badges { display: flex; gap: 4px; align-items: center; }
@@ -236,7 +237,6 @@ input[type=number] { -moz-appearance: textfield; }
   height: 100%; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 10px; color: var(--dimmest);
 }
-#empty-state .big   { font-size: 1.75rem; letter-spacing: 8px; }
 #empty-state .small { font-size: 0.62rem; letter-spacing: 1.4px; color: var(--muted); font-family: var(--font-mono); }
 #analyzing-state .label { font-size: 0.66rem; letter-spacing: 2px; color: var(--text3); font-family: var(--font-mono); }
 #stream-preview {
@@ -838,7 +838,7 @@ input[type=number] { -moz-appearance: textfield; }
 
 <!-- Titlebar -->
 <div id="titlebar">
-  <span class="logo">SOUNDMAP</span>
+  <svg class="logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="24" height="24" aria-label="SoundMap"><rect width="400" height="400" rx="72" fill="#12171d"/><line x1="48" y1="200" x2="95" y2="200" stroke="#00fdfe" stroke-width="10" stroke-linecap="round"/><line x1="108" y1="182" x2="108" y2="218" stroke="#00fdfe" stroke-width="10" stroke-linecap="round"/><line x1="130" y1="165" x2="130" y2="235" stroke="#00fdfe" stroke-width="10" stroke-linecap="round"/><line x1="152" y1="145" x2="152" y2="255" stroke="#00fdfe" stroke-width="10" stroke-linecap="round"/><line x1="174" y1="125" x2="174" y2="275" stroke="#00fdfe" stroke-width="10" stroke-linecap="round"/><line x1="196" y1="145" x2="196" y2="255" stroke="#00fdfe" stroke-width="10" stroke-linecap="round"/><line x1="218" y1="165" x2="218" y2="235" stroke="#00fdfe" stroke-width="10" stroke-linecap="round" opacity="0.7"/><circle cx="248" cy="185" r="34" fill="none" stroke="#00fdfe" stroke-width="11"/><circle cx="248" cy="185" r="10" fill="#00fdfe"/><line x1="248" y1="217" x2="248" y2="258" stroke="#00fdfe" stroke-width="11" stroke-linecap="round"/><line x1="240" y1="248" x2="248" y2="262" stroke="#00fdfe" stroke-width="11" stroke-linecap="round"/><line x1="256" y1="248" x2="248" y2="262" stroke="#00fdfe" stroke-width="11" stroke-linecap="round"/><line x1="298" y1="152" x2="358" y2="152" stroke="#00fdfe" stroke-width="8" stroke-linecap="round"/><line x1="298" y1="172" x2="345" y2="172" stroke="#00fdfe" stroke-width="8" stroke-linecap="round"/><line x1="298" y1="192" x2="362" y2="192" stroke="#00fdfe" stroke-width="8" stroke-linecap="round"/><line x1="298" y1="212" x2="340" y2="212" stroke="#00fdfe" stroke-width="8" stroke-linecap="round"/><line x1="298" y1="232" x2="355" y2="232" stroke="#00fdfe" stroke-width="8" stroke-linecap="round"/><line x1="290" y1="144" x2="290" y2="242" stroke="#00fdfe" stroke-width="4" stroke-linecap="round" opacity="0.4"/></svg>
   <span class="t-divider"></span>
   <span class="subtitle">SOUND DESIGN BRIEF</span>
   <div class="badges">
@@ -1004,7 +1004,7 @@ input[type=number] { -moz-appearance: textfield; }
     <div id="empty-state">
       <!-- Home: shown when no project is loaded -->
       <div id="empty-home" style="display:flex;flex-direction:column;align-items:center;gap:10px">
-        <div class="big">SOUNDMAP</div>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="84" height="84" aria-label="SoundMap"><rect width="400" height="400" rx="72" fill="#12171d"/><ellipse cx="200" cy="200" rx="160" ry="120" fill="rgba(0,253,254,0.04)"/><line x1="48" y1="200" x2="95" y2="200" stroke="#00fdfe" stroke-width="10" stroke-linecap="round"/><line x1="108" y1="182" x2="108" y2="218" stroke="#00fdfe" stroke-width="10" stroke-linecap="round"/><line x1="130" y1="165" x2="130" y2="235" stroke="#00fdfe" stroke-width="10" stroke-linecap="round"/><line x1="152" y1="145" x2="152" y2="255" stroke="#00fdfe" stroke-width="10" stroke-linecap="round"/><line x1="174" y1="125" x2="174" y2="275" stroke="#00fdfe" stroke-width="10" stroke-linecap="round"/><line x1="196" y1="145" x2="196" y2="255" stroke="#00fdfe" stroke-width="10" stroke-linecap="round"/><line x1="218" y1="165" x2="218" y2="235" stroke="#00fdfe" stroke-width="10" stroke-linecap="round" opacity="0.7"/><circle cx="248" cy="185" r="34" fill="none" stroke="#00fdfe" stroke-width="11"/><circle cx="248" cy="185" r="10" fill="#00fdfe"/><line x1="248" y1="217" x2="248" y2="258" stroke="#00fdfe" stroke-width="11" stroke-linecap="round"/><line x1="240" y1="248" x2="248" y2="262" stroke="#00fdfe" stroke-width="11" stroke-linecap="round"/><line x1="256" y1="248" x2="248" y2="262" stroke="#00fdfe" stroke-width="11" stroke-linecap="round"/><line x1="298" y1="152" x2="358" y2="152" stroke="#00fdfe" stroke-width="8" stroke-linecap="round"/><line x1="298" y1="172" x2="345" y2="172" stroke="#00fdfe" stroke-width="8" stroke-linecap="round"/><line x1="298" y1="192" x2="362" y2="192" stroke="#00fdfe" stroke-width="8" stroke-linecap="round"/><line x1="298" y1="212" x2="340" y2="212" stroke="#00fdfe" stroke-width="8" stroke-linecap="round"/><line x1="298" y1="232" x2="355" y2="232" stroke="#00fdfe" stroke-width="8" stroke-linecap="round"/><line x1="290" y1="144" x2="290" y2="242" stroke="#00fdfe" stroke-width="4" stroke-linecap="round" opacity="0.4"/></svg>
         <div class="small">SOUND DESIGN BRIEF GENERATOR</div>
         <div style="display:flex;gap:8px;margin-top:10px">
           <button class="btn-generate" style="width:auto;padding:9px 22px" data-action="new-project">+ NEW PROJECT</button>

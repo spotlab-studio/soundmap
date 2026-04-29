@@ -7,9 +7,9 @@ See audit item #4 in `SoundMap Deep-Dive Audit 2026-04-29.md`.
 
 ## To Do
 
-- [ ] **Phase 1** — Enable ES modules (1-line index.html change, smoke test)
-- [ ] **Phase 2** — Delete the three inline utility copies (timecode, debounce, scriptMerger)
-- [ ] **Phase 3** — Extract `src/renderer/state.js` (S object, newScene, scene helpers)
+- [x] **Phase 1** — Enable ES modules (1-line index.html change, smoke test)
+- [x] **Phase 2** — Delete the three inline utility copies (timecode, debounce, scriptMerger)
+- [x] **Phase 3** — Extract `src/renderer/state.js` (S object, newScene, scene helpers)
 - [ ] **Phase 4** — Extract business logic modules (analyze.js, enrich.js, export.js)
 - [ ] **Phase 5** — Extract UI modules (ui/sceneList.js, ui/layers.js)
 

@@ -22,7 +22,7 @@ async function getPdfParse() {
 const SFXSCOUT_TIMEOUT_MS      = 4000;   // max ms for SFXScout CLI child process before it is killed
 const API_FETCH_TIMEOUT_MS     = 30000;  // ElevenLabs HTTP timeout; audio gen is fast so 30s is plenty
 const KEY_VALIDATE_TIMEOUT_MS  = 8000;   // timeout for key-validation pings to Anthropic / ElevenLabs
-const BRIEF_STREAM_TIMEOUT_MS  = 90000;  // generous limit for streaming brief generation; allows slow Sonnet responses
+const BRIEF_STREAM_TIMEOUT_MS  = 180000; // generous limit for streaming brief generation; Opus can be slower than Sonnet
 const ENRICH_TIMEOUT_MS        = 60000;  // per-scene enrich timeout; Haiku is fast but may queue at rate limits
 const CLAUDE_MAX_TOKENS        = 2400;   // max output tokens for brief generation; fits a 6-10 layer JSON response
 const ENRICH_MAX_TOKENS        = 300;    // Haiku enrich returns only a small JSON object (tags + mood + layers)
@@ -34,7 +34,7 @@ const EL_DURATION_MAX          = 22;     // ElevenLabs maximum audio duration (A
 const EL_DURATION_FALLBACK_S   = 5;      // default duration when no frame range is set
 const EL_INFLUENCE_DEFAULT     = 0.3;    // default prompt influence when not supplied by the renderer
 const CLAUDE_ENRICH_MODEL      = 'claude-haiku-4-5-20251001'; // fast/cheap model for background tag enrichment
-const CLAUDE_BRIEF_MODEL       = 'claude-sonnet-4-6';          // primary model for full sound design brief generation
+const CLAUDE_BRIEF_MODEL       = 'claude-opus-4-6';            // primary model for full sound design brief generation
 const SESSIONS_DIR             = path.join(app.getPath('userData'), 'sessions');
 
 // ── Export cancellation state ─────────────────────────────────────────────────
