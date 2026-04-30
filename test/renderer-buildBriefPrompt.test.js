@@ -3,11 +3,12 @@ const assert = require('node:assert/strict');
 const fs     = require('node:fs');
 
 function loadBuildBriefPrompt() {
-  const src   = fs.readFileSync('src/renderer.js', 'utf8');
+  const src   = fs.readFileSync('src/renderer/analyze.js', 'utf8');
   const start = src.indexOf('// BEGIN_BUILD_BRIEF_PROMPT');
   const end   = src.indexOf('// END_BUILD_BRIEF_PROMPT');
-  if (start === -1 || end === -1) throw new Error('Cannot locate buildBriefPrompt in renderer.js');
-  return new Function(src.slice(start, end) + '\nreturn { buildBriefPrompt };')().buildBriefPrompt;
+  if (start === -1 || end === -1) throw new Error('Cannot locate buildBriefPrompt in src/renderer/analyze.js');
+  const snippet = src.slice(start, end).replace(/\bexport\s+/g, '');
+  return new Function(snippet + '\nreturn { buildBriefPrompt };')().buildBriefPrompt;
 }
 
 const buildBriefPrompt = loadBuildBriefPrompt();

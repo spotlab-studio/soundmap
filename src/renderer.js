@@ -2,6 +2,21 @@ import { frameToTC }              from './timecode.mjs';
 import { debounce }               from './utils.mjs';
 import { mergeScenes }            from './scriptMerger.mjs';
 import { S, state, newScene, scene } from './renderer/state.js';
+import {
+  _analyzeScene, generateAll, analyzeScriptScene,
+  registerCallbacks as registerAnalyzeCallbacks,
+} from './renderer/analyze.js';
+import {
+  runEnrichmentQueue, handleEnrichProgress, retryEnrichScene,
+  registerCallbacks as registerEnrichCallbacks,
+} from './renderer/enrich.js';
+import {
+  CAT,
+  doExport, openExportMenu, closeExportMenu,
+  exportPDFReport, closePDFScopeModal, confirmPDFExport,
+  exportCSV, exportSceneTxt,
+  registerCallbacks as registerExportCallbacks,
+} from './renderer/export.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CONSTANTS
@@ -14,13 +29,6 @@ const AUTOSAVE_DEBOUNCE_MS         = 2000;  // ms to wait after last edit before
 const ZOOM_MIN                     = 0.7;   // minimum UI zoom factor (prevent content from becoming too small)
 const ZOOM_MAX                     = 2.0;   // maximum UI zoom factor (prevent content from overflowing)
 
-const CAT = {
-  BG:    { bg:'#0f1f0f', border:'#1e3d1e', text:'#4dff4d', bgL:'#f0fff0', borderL:'#90d090', textL:'#228822' },
-  AMB:   { bg:'#0f0f1f', border:'#1e1e3d', text:'#4d4dff', bgL:'#f0f0ff', borderL:'#9090e0', textL:'#2222cc' },
-  SFX:   { bg:'#1f0f0f', border:'#3d1e1e', text:'#ff4d4d', bgL:'#fff0f0', borderL:'#e09090', textL:'#cc2222' },
-  FOLEY: { bg:'#1f1f0f', border:'#3d3d1e', text:'#ffcc33', bgL:'#fffff0', borderL:'#d0d080', textL:'#888800' },
-  MX:    { bg:'#0f1f1f', border:'#1e3d3d', text:'#33ccff', bgL:'#f0feff', borderL:'#80c0d0', textL:'#006688' },
-};
 
 const PRESETS = {
   horror:      'Create an unsettling, tense atmosphere. Prioritise low-frequency drones, distant disturbing ambiences, and sparse jarring SFX. Avoid musical warmth.',
@@ -33,36 +41,18 @@ const PRESETS = {
   sports:      'Energy and presence. Crowd ambience, physical impact FOLEY, real-space acoustics. Keep it grounded and live.',
 };
 
-const CLAUDE_SYSTEM = `You are a professional sound designer and supervising sound editor with 20+ years of film and TV experience.
-
-When given a scene description, frame range, FPS, duration, and optional style constraints, produce a structured layered sound design brief. Think like you're briefing a sound team on a Netflix production.
-
-Respond ONLY with a JSON object in this exact structure — no preamble, no markdown:
-{
-  "scene_summary": "one sentence summary of the scene's sonic character",
-  "emotional_tone": "the emotional/psychological texture to aim for",
-  "layers": [
-    {
-      "category": "BG or AMB or SFX or FOLEY or MX",
-      "label": "short name",
-      "description": "detailed sound description for this element",
-      "timing": "when in the scene this hits",
-      "elevenlabs_prompt": "rich specific ElevenLabs sound generation prompt 15-25 words",
-      "sfxscout_query": "2-4 keyword search for local SFX library",
-      "priority": "essential or important or nice-to-have"
-    }
-  ],
-  "editorial_notes": "how sound should support the edit rhythmically or emotionally"
-}
-
-Categories: BG=background/room tone, AMB=ambience/environment, SFX=hard effects, FOLEY=foley, MX=music/score
-Aim for 6-10 layers. Be specific, cinematic, production-practical.`;
-
 
 // ─────────────────────────────────────────────────────────────────────────────
 // INIT
 // ─────────────────────────────────────────────────────────────────────────────
 async function init() {
+  registerAnalyzeCallbacks({
+    setMode, renderResults, showErr, openSettings, friendlyError,
+    getFrameRate, saveCurrentFormToScene, genEL,
+    saveWorkspaceToScene, renderSceneList, setProjectDirty, triggerAutoSave,
+  });
+  registerEnrichCallbacks({ renderSceneList, loadScriptSceneIntoWorkspace });
+  registerExportCallbacks({ showToast, showExportProgress, hideExportProgress, isDark, toSafeStem, esc });
   Object.defineProperty(window, '_projectDirty', { get: () => S.projectDirty });
   window._triggerAutoSave = triggerAutoSave;
   setupEventHandlers();
@@ -831,194 +821,6 @@ async function delSession(e, id) {
   e.stopPropagation();
   await window.soundmap.deleteSession(id);
   openSessions();
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// EXPORT  (#2)
-// ─────────────────────────────────────────────────────────────────────────────
-async function doExport() {
-  const sc = scene();
-  if (!sc.result) {
-    showToast('Nothing to export — run an analysis first.');
-    return;
-  }
-  const pdfHtml   = buildBriefHTML(sc);
-  const safeName  = toSafeStem(sc.name || 'soundmap_brief');
-  const pdfResult = await window.soundmap.exportPDF({ html: pdfHtml, defaultName: safeName });
-  if (!pdfResult?.ok) return;
-
-  const audioFiles = [];
-  Object.entries(sc.layerData).forEach(([i, ld]) => {
-    if (ld.el?.status === 'ready' && ld.el.blob) {
-      const label = toSafeStem(sc.result.layers[i]?.label || 'layer_' + i);
-      audioFiles.push({ name: label + '.mp3', blob: ld.el.blob });
-    }
-  });
-  if (!audioFiles.length) return;
-  const files = await Promise.all(audioFiles.map(async f => ({
-    name: f.name, buffer: await f.blob.arrayBuffer(),
-  })));
-  showExportProgress(`Exporting audio (${files.length} file${files.length !== 1 ? 's' : ''})`);
-  const audioResult = await window.soundmap.exportAudio(files);
-  hideExportProgress();
-  if (!audioResult?.ok) return;
-  if (audioResult.cancelled) {
-    showToast(`Audio export stopped — ${audioResult.written} of ${files.length} files saved`);
-  } else {
-    showToast(`${audioResult.written} audio file${audioResult.written !== 1 ? 's' : ''} exported`, 6000, {
-      label: 'REVEAL',
-      onClick: () => window.soundmap.showInFolder(audioResult.dir),
-    });
-  }
-}
-
-/**
- * Builds a self-contained HTML document for a scene's sound design brief,
- * suitable for PDF export via Electron's webContents.printToPDF().
- *
- * Reads the current UI theme (dark/light) to match export colours to what the
- * user sees on screen. Does not read sc.layerData — audio state is not
- * included in the export.
- *
- * @param {Object}   sc              - Scene object.
- * @param {Object}   sc.result       - Parsed Claude response. Must contain `layers[]`,
- *                                     `scene_summary`, and `emotional_tone`.
- *                                     `editorial_notes` is optional; omitted if absent.
- * @param {Object[]} sc.result.layers - Each layer must have `category`, `label`,
- *                                     `description`, `timing`, and `priority`.
- *                                     Priority colours: essential → red, important → yellow,
- *                                     anything else → muted.
- * @param {string}   [sc.name]       - Scene name rendered in the document heading.
- * @returns {string} A complete `<!DOCTYPE html>` document as a string.
- */
-function buildBriefHTML(sc) {
-  const r  = sc.result;
-  const dk = isDark();
-  const bg = dk ? '#080808' : '#ffffff';
-  const fg = dk ? '#c0c0c0' : '#1a1a1a';
-  const dm = dk ? '#444'    : '#888';
-  const bd = dk ? '#1a1a1a' : '#e0e0e0';
-
-  const layersHTML = (r.layers || []).map(l => {
-    const cat = CAT[l.category] || CAT.SFX;
-    const tc  = dk ? cat.text : cat.textL;
-    const bc  = dk ? cat.border : cat.borderL;
-    const priColor = l.priority==='essential' ? '#ff4d4d' : l.priority==='important' ? '#ffcc33' : dm;
-    return `<div style="margin-bottom:10px;padding:10px 12px;border:1px solid ${bd};border-left:3px solid ${priColor};border-radius:4px">
-      <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
-        <span style="font-size:8px;letter-spacing:2px;padding:2px 5px;border:1px solid ${bc};border-radius:2px;color:${tc}">${esc(l.category)}</span>
-        <strong style="font-size:12px;color:${fg}">${esc(l.label)}</strong>
-        <span style="font-size:8px;color:${dm};margin-left:auto">${esc(l.priority)}</span>
-      </div>
-      <p style="font-size:11px;color:${dm};line-height:1.6;margin-bottom:3px">${esc(l.description)}</p>
-      <p style="font-size:9px;color:${dk?'#333':'#aaa'};font-style:italic">${esc(l.timing)}</p>
-    </div>`;
-  }).join('');
-
-  return `<!DOCTYPE html><html><head><meta charset="UTF-8">
-<style>
-  body{background:${bg};color:${fg};font-family:'Courier New',monospace;padding:36px 48px;font-size:11px;line-height:1.6}
-  h1{font-size:18px;letter-spacing:6px;margin-bottom:3px}
-  h2{font-size:9px;letter-spacing:4px;color:${dm};margin-bottom:22px}
-  .lbl{font-size:8px;letter-spacing:3px;color:${dm};margin-bottom:8px}
-  .box{padding:11px 14px;border:1px solid ${bd};border-radius:4px;margin-bottom:18px}
-  .ed{padding:11px 14px;border:1px solid ${bd};border-radius:4px;margin-top:10px;color:${dm};font-style:italic;font-size:11px}
-</style></head><body>
-<h1>SOUNDMAP</h1>
-<h2>SOUND DESIGN BRIEF — ${esc(sc.name).toUpperCase()}</h2>
-<div class="lbl">BRIEF</div>
-<div class="box">
-  <p style="font-size:13px;margin-bottom:4px">${esc(r.scene_summary||'')}</p>
-  <p style="font-size:10px;color:${dm};font-style:italic">Tone: ${esc(r.emotional_tone||'')}</p>
-</div>
-<div class="lbl">LAYERS</div>
-${layersHTML}
-${r.editorial_notes ? `<div class="lbl" style="margin-top:14px">EDITORIAL NOTES</div><div class="ed">${esc(r.editorial_notes)}</div>` : ''}
-</body></html>`;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// ANALYZE — streaming  (#11)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Triggers a streaming Claude analysis for the active freeform (non-project) scene.
- *
- * Guards: returns early if `scene().desc` is empty, or opens Settings if the
- * Claude key is absent. Clears `sc.result` and `sc.layerData` before the call.
- *
- * Sends `anthropic:analyze` via `window.soundmap.analyzeScene()` with the scene
- * description, optional frame range and fps, style constraints, editor notes,
- * and `CLAUDE_SYSTEM` as the system prompt. Stream deltas arrive over the
- * `anthropic:stream` IPC event, accumulate in the module-level `state.activeAnalyzeText`,
- * and are shown in #stream-preview (last 120 chars).
- *
- * On success, sets `sc.result` to the parsed Claude JSON object and switches
- * the UI to results mode. On failure, calls `showErr()` with a user-friendly
- * message. Never returns a value.
- */
-async function _analyzeScene() {
-  saveCurrentFormToScene();
-  const sc = scene();
-  if (!sc.desc.trim()) return;
-  if (!S.keyStatus.claude) { openSettings(); return; }
-
-  sc.result    = null;
-  sc.layerData = {};
-  setMode('analyzing');
-
-  const fpsKey  = sc.fps || '23.976';
-  const rate    = getFrameRate(fpsKey);
-  const fr      = sc.frameRange;
-  const hasRange = fr?.start != null && fr?.end != null && fr?.fps;
-  const frames  = hasRange ? fr.end - fr.start : null;
-  const seconds = hasRange ? frames / fr.fps : null;
-  const rateLabel = rate.dropFrame ? `${rate.label} DF` : rate.label;
-  const durNote = hasRange ? `Duration: ${seconds.toFixed(2)}s (${frames} frames @ ${rateLabel} fps).` : '';
-  const rangeStr = hasRange ? `${fr.start}–${fr.end}` : 'full scene';
-
-  const btn = document.getElementById('generate-btn');
-  if (btn) btn.disabled = true;
-
-  state.activeAnalyzeRequestId = 'an_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-  state.activeAnalyzeText = '';
-
-  try {
-    const scenePrompt = sc.notes?.trim()
-      ? `${sc.desc}\n\nEditor notes: ${sc.notes.trim()}`
-      : sc.desc;
-    const res = await window.soundmap.analyzeScene({
-      requestId: state.activeAnalyzeRequestId,
-      scene: buildBriefPrompt(null, scenePrompt),
-      range: rangeStr,
-      fps: fpsKey,
-      durationNote: durNote,
-      style: sc.style,
-      systemPrompt: CLAUDE_SYSTEM,
-    });
-    if (!res.ok) { showErr(friendlyError(res.code || res.error || res.reason)); return; }
-
-    sc.result = res.result;
-    renderResults(S.activeScene);
-    setMode('results');
-  } catch(err) {
-    showErr(friendlyError(err.message));
-  } finally {
-    state.activeAnalyzeRequestId = null;
-    if (btn) btn.disabled = false;
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// GENERATE ALL  (#10)
-// ─────────────────────────────────────────────────────────────────────────────
-async function generateAll() {
-  const sc = scene();
-  if (!sc.result || !S.keyStatus.el) return;
-  for (let i = 0; i < sc.result.layers.length; i++) {
-    const ld = sc.layerData[i] || {};
-    if (!ld.el || ld.el.status === 'error') await genEL(i);
-  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2298,214 +2100,6 @@ async function confirmImport() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// BACKGROUND ENRICHMENT QUEUE  (Step 9)
-// Queue runs in main.js; renderer sends a batch then reacts to progress events.
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Dispatches unenriched scenes to the main-process enrichment queue.
- *
- * Collects all non-removed scenes in `S.scenes` that have no `soundscapeTags`,
- * are not currently flagged `enriching`, and have not previously failed enrichment.
- * Each is mapped to `{ id, heading, actionText }` (falls back to `sc.desc` when
- * `sc.actionText` is undefined) and sent via `window.soundmap.queueEnrichment()`.
- *
- * Does nothing if `S.projectMode` is false. Does not update scene state directly;
- * enrichment results arrive asynchronously via `handleEnrichProgress()`.
- */
-function runEnrichmentQueue() {
-  if (!S.projectMode) return;
-  const toEnrich = S.scenes
-    .filter(sc =>
-      sc.status !== 'removed' &&
-      !sc.soundscapeTags?.length &&
-      !sc.enriching &&
-      !sc.enrichmentFailed,
-    )
-    .map(sc => ({ id: sc.id, heading: sc.heading, actionText: sc.actionText ?? sc.desc ?? '' }));
-  if (toEnrich.length) window.soundmap.queueEnrichment(toEnrich);
-}
-
-function handleEnrichProgress({ id, status, enrichment }) {
-  const idx = S.scenes.findIndex(s => s.id === id);
-  if (idx === -1) return;
-  const sc = S.scenes[idx];
-
-  if (status === 'enriching') {
-    sc.enriching = true;
-    sc.enrichmentFailed = false;
-  } else if (status === 'done') {
-    sc.enriching = false;
-    if (enrichment && !sc.isEditing) {
-      sc.soundscapeTags = enrichment.soundscapeTags || [];
-      sc.suggestedMood  = enrichment.suggestedMood  || '';
-      sc.dominantLayers = enrichment.dominantLayers || [];
-      renderSceneList();
-      if (idx === S.activeScene) loadScriptSceneIntoWorkspace(idx);
-      return;
-    }
-  } else {
-    sc.enriching = false;
-    sc.enrichmentFailed = true;
-  }
-
-  const card = document.querySelector(`.scene-card[data-scene-index="${idx}"]`);
-  if (!card) { renderSceneList(); return; }
-  card.querySelectorAll('.sc-badge-enriching, .sc-badge-failed').forEach(el => el.remove());
-  if (sc.enriching) {
-    const badge = document.createElement('div');
-    badge.className = 'sc-badge-enriching';
-    badge.textContent = 'ENRICHING…';
-    card.appendChild(badge);
-  } else if (sc.enrichmentFailed) {
-    const badge = document.createElement('div');
-    badge.className = 'sc-badge-failed';
-    badge.textContent = 'RETRY';
-    badge.dataset.action = 'retry-enrich-scene';
-    badge.dataset.sceneId = sc.id;
-    card.appendChild(badge);
-  }
-}
-
-function retryEnrichScene(sceneId) {
-  const sc = S.scenes.find(s => s.id === sceneId);
-  if (!sc) return;
-  sc.enrichmentFailed = false;
-  sc.enriching = false;
-  window.soundmap.queueEnrichment([{
-    id: sc.id,
-    heading: sc.heading,
-    actionText: sc.actionText ?? sc.desc ?? '',
-  }]);
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// ENHANCED BRIEF GENERATION  (Step 10)
-// ─────────────────────────────────────────────────────────────────────────────
-
-// Extended system prompt for script mode
-const CLAUDE_SYSTEM_SCRIPT = CLAUDE_SYSTEM + `
-
-You are working from a screenplay scene. The scene heading, action text, location, time of day, and pre-analyzed soundscape tags are provided. Use all of this context to produce a richer, more specific brief than you would from a bare description.`;
-
-// ── buildBriefPrompt ──────────────────────────────────────────────────────────
-// Pure function: scene object + user description → prompt string for payload.scene.
-// When sceneObj.heading is absent (freeform/ad-hoc mode) returns userDesc unchanged
-// so the Claude call is identical to v0.2.0.
-// BEGIN_BUILD_BRIEF_PROMPT
-function buildBriefPrompt(sceneObj, userDesc) {
-  if (!sceneObj?.heading) return userDesc || '';
-
-  const lines = [
-    'SCENE CONTEXT (from screenplay):',
-    `Heading: ${sceneObj.heading}`,
-  ];
-
-  const setting = [sceneObj.intExt, sceneObj.location].filter(Boolean).join(' — ');
-  if (setting) lines.push(`Setting: ${setting}`);
-
-  if (sceneObj.timeOfDay) lines.push(`Time of day: ${sceneObj.timeOfDay}`);
-
-  const actionText = sceneObj.actionText ?? userDesc ?? '';
-  if (actionText) {
-    lines.push('', 'Script description:');
-    lines.push(actionText);
-  }
-
-  if (sceneObj.soundscapeTags?.length) {
-    lines.push(`Suggested soundscape tags: ${sceneObj.soundscapeTags.join(', ')}`);
-    if (sceneObj.suggestedMood) lines.push(`Suggested mood: ${sceneObj.suggestedMood}`);
-    if (sceneObj.dominantLayers?.length) lines.push(`Dominant layers: ${sceneObj.dominantLayers.join(', ')}`);
-  }
-
-  if (sceneObj.frameRange?.start != null && sceneObj.frameRange?.end != null) {
-    const fps = sceneObj.frameRange.fps ?? sceneObj.fps ?? '24';
-    lines.push(`Frame range: ${sceneObj.frameRange.start} — ${sceneObj.frameRange.end} @ ${fps}fps`);
-  }
-
-  if (sceneObj.notes) lines.push(`Editor notes: ${sceneObj.notes}`);
-
-  return lines.join('\n');
-}
-// END_BUILD_BRIEF_PROMPT
-
-/**
- * Triggers a streaming Claude analysis for the active scene in project/script mode.
- *
- * Differs from `_analyzeScene()` in four ways:
- * 1. Uses `CLAUDE_SYSTEM_SCRIPT` (the base system prompt extended with screenplay-
- *    context instructions) rather than `CLAUDE_SYSTEM`.
- * 2. Builds the scene prompt via `buildBriefPrompt(sc, sc.desc)`, which packages
- *    the scene's heading, setting, action text, soundscape tags, mood, frame range,
- *    and editor notes into a structured block.
- * 3. Advances a `not_started` scene to `in_progress` and records `sc.createdAt`.
- * 4. On success, persists the result to both `sc.result` (for immediate rendering)
- *    and `sc.brief` (for project persistence), marks the project dirty, and
- *    triggers an auto-save.
- *
- * Opens Settings if the Claude key is absent. Never returns a value.
- */
-// Override analyze() for script mode
-async function analyzeScriptScene() {
-  saveWorkspaceToScene();
-  const sc = S.scenes[S.activeScene];
-  if (!S.keyStatus.claude) { openSettings(); return; }
-
-  // Mark as in_progress if not already complete
-  if (sc.status === 'not_started') {
-    sc.status = 'in_progress';
-    sc.createdAt = new Date().toISOString();
-    setProjectDirty(true);
-    renderSceneList();
-  }
-
-  sc.result    = null;
-  sc.layerData = {};
-  setMode('analyzing');
-
-  const fpsKey   = sc.fps || '23.976';
-  const rate     = getFrameRate(fpsKey);
-  const fr       = sc.frameRange;
-  const hasRange = fr?.start != null && fr?.end != null && fr?.fps;
-  const frames   = hasRange ? fr.end - fr.start : null;
-  const seconds  = hasRange ? frames / fr.fps : null;
-  const rateLabel = rate.dropFrame ? `${rate.label} DF` : rate.label;
-  const durNote  = hasRange ? `Duration: ${seconds.toFixed(2)}s (${frames} frames @ ${rateLabel} fps).` : '';
-  const rangeStr = hasRange ? `${fr.start}–${fr.end}` : 'full scene';
-
-  const btn = document.getElementById('generate-btn');
-  if (btn) btn.disabled = true;
-
-  state.activeAnalyzeRequestId = 'an_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-  state.activeAnalyzeText = '';
-
-  try {
-    const res = await window.soundmap.analyzeScene({
-      requestId:    state.activeAnalyzeRequestId,
-      scene:        buildBriefPrompt(sc, sc.desc),
-      range:        rangeStr,
-      fps:          fpsKey,
-      durationNote: durNote,
-      style:        '',
-      systemPrompt: CLAUDE_SYSTEM_SCRIPT,
-    });
-    if (!res.ok) { showErr(friendlyError(res.code || res.error || res.reason)); return; }
-
-    sc.result = res.result;
-    sc.brief  = res.result; // persist in the scene object
-    setProjectDirty(true);
-    triggerAutoSave();
-    renderResults(S.activeScene);
-    setMode('results');
-  } catch(err) {
-    showErr(friendlyError(err.message));
-  } finally {
-    state.activeAnalyzeRequestId = null;
-    if (btn) btn.disabled = false;
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
 // SEARCH / FILTER  (Step 14)
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -2782,88 +2376,6 @@ async function openSessionsOrRecent() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// EXPORT  (Steps 15, 16, 17)
-// ─────────────────────────────────────────────────────────────────────────────
-
-function openExportMenu() {
-  document.getElementById('export-menu-modal').classList.add('open');
-}
-function closeExportMenu() {
-  document.getElementById('export-menu-modal').classList.remove('open');
-}
-
-function exportPDFReport() {
-  closeExportMenu();
-  const scopeModal = document.getElementById('pdf-scope-modal');
-  const radio = document.getElementById('pdf-scope-complete');
-  if (radio) radio.checked = true;
-  scopeModal.classList.add('open');
-}
-
-function closePDFScopeModal() {
-  document.getElementById('pdf-scope-modal').classList.remove('open');
-}
-
-async function confirmPDFExport() {
-  const includeAll = document.getElementById('pdf-scope-all')?.checked ?? false;
-  closePDFScopeModal();
-
-  const check = includeAll ? S.scenes : S.scenes.filter(sc => sc.status === 'complete');
-  if (!check.length) {
-    showToast(includeAll ? 'No scenes to export.' : 'No completed scenes — mark a scene complete first, or choose "All scenes".');
-    return;
-  }
-
-  const project = { ...(S.projectData || {}), scenes: S.scenes, includeAll };
-  showExportProgress('Exporting PDF');
-  const res = await window.projectAPI.exportBriefReport(project);
-  hideExportProgress();
-  if (state.exportCancelled || res?.cancelled) return;
-  if (res?.success) {
-    const filePath = res.path || '';
-    const filename = filePath.split('/').pop() || 'brief.pdf';
-    showToast(`Exported: ${filename}`, 6000, {
-      label: 'REVEAL',
-      onClick: () => window.soundmap.showInFolder(filePath),
-    });
-  } else {
-    showToast('Export failed — check console for details.');
-  }
-}
-
-async function exportCSV() {
-  closeExportMenu();
-  const project = { ...(S.projectData || {}), scenes: S.scenes };
-  showExportProgress('Exporting CSV', { indeterminate: true });
-  const res = await window.projectAPI.exportSpottingLog(project);
-  hideExportProgress();
-  if (state.exportCancelled || res?.cancelled) return;
-  if (res?.success) {
-    const filePath = res.path || '';
-    const filename = filePath.split('/').pop() || 'spotting-log.csv';
-    showToast(`Exported: ${filename}`, 6000, {
-      label: 'REVEAL',
-      onClick: () => window.soundmap.showInFolder(filePath),
-    });
-  } else {
-    showToast('CSV export failed — check console for details.');
-  }
-}
-
-async function exportSceneTxt() {
-  closeExportMenu();
-  const completed = S.scenes.filter(sc => sc.status === 'complete' && sc.brief);
-  if (!completed.length) { alert('No completed scene briefs to export.'); return; }
-  const project = { ...(S.projectData || {}), scenes: S.scenes };
-  const res = await window.projectAPI.exportSceneTxt(project);
-  if (res?.cancelled) return;
-  if (res?.success) {
-    showToast(`${res.count} scene brief${res.count !== 1 ? 's' : ''} exported to ${res.folderPath}`);
-  } else {
-    showToast('TXT export failed — check console for details.');
-  }
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // SCANNED PDF WARNING  (Step 19)
 // ─────────────────────────────────────────────────────────────────────────────
