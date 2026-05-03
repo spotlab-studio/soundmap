@@ -9,6 +9,7 @@
     "test": "node --test test/*.test.js",
     "make-icns": "mkdir -p assets/SoundMap.iconset && sips -z 16 16 assets/icon.png --out assets/SoundMap.iconset/icon_16x16.png && sips -z 32 32 assets/icon.png --out assets/SoundMap.iconset/icon_16x16@2x.png && sips -z 32 32 assets/icon.png --out assets/SoundMap.iconset/icon_32x32.png && sips -z 64 64 assets/icon.png --out assets/SoundMap.iconset/icon_32x32@2x.png && sips -z 128 128 assets/icon.png --out assets/SoundMap.iconset/icon_128x128.png && sips -z 256 256 assets/icon.png --out assets/SoundMap.iconset/icon_128x128@2x.png && sips -z 256 256 assets/icon.png --out assets/SoundMap.iconset/icon_256x256.png && sips -z 512 512 assets/icon.png --out assets/SoundMap.iconset/icon_256x256@2x.png && sips -z 512 512 assets/icon.png --out assets/SoundMap.iconset/icon_512x512.png && cp assets/icon.png assets/SoundMap.iconset/icon_512x512@2x.png && iconutil -c icns assets/SoundMap.iconset -o assets/icon.icns && echo Done",
     "dist": "electron-builder --mac --dir",
+    "dist:release": "electron-builder --mac dmg",
     "verify-notarize": "spctl -a -vvv -t install"
   },
   "build": {
@@ -34,12 +35,22 @@
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.inherit.plist",
+      "notarize": false,
       "target": {
         "target": "dir",
         "arch": [
           "arm64"
         ]
       }
+    },
+    "dmg": {
+      "title": "SoundMap 1.0.0",
+      "artifactName": "SoundMap-${version}-arm64.dmg",
+      "window": { "width": 540, "height": 380 },
+      "contents": [
+        { "x": 130, "y": 190, "type": "file" },
+        { "x": 410, "y": 190, "type": "link", "path": "/Applications" }
+      ]
     }
   },
   "devDependencies": {
