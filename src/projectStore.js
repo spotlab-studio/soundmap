@@ -8,7 +8,7 @@
 const fs = require('node:fs/promises');
 const { existsSync } = require('node:fs');
 
-const VERSION             = '0.3.0';
+const VERSION             = '1.0.0';
 const RECENT_PROJECTS_KEY = 'recentProjects';
 const MAX_RECENT          = 5;
 

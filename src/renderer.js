@@ -1556,7 +1556,7 @@ async function confirmImport() {
   closeImportModal();
 
   const projectData = {
-    version: '0.3.0',
+    version: '1.0.0',
     projectName: scenes[0]?.heading?.split(' — ')[0] || 'Untitled Project',
     createdAt: new Date().toISOString(),
     lastModified: new Date().toISOString(),
@@ -1581,7 +1581,7 @@ async function confirmImport() {
 function buildProjectPayload() {
   return {
     ...S.projectData,
-    version: '0.3.0',
+    version: '1.0.0',
     lastModified: new Date().toISOString(),
     scenes: S.scenes.map(sc => {
       // Don't persist transient runtime data (layerData audio blobs, result duplicates,
